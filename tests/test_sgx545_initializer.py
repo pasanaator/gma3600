@@ -128,7 +128,8 @@ class InitializerTests(unittest.TestCase):
             "bus/pci/devices/0000:00:02.0/vendor": "0x8086",
             "bus/pci/devices/0000:00:02.0/device": "0x0be1",
             "module/gma3600/version": "1.0.4-sgx-host3",
-            "module/gma3600_sgx_services/version": "0.19.1",
+            "module/gma3600_sgx_services/version": "0.20.0",
+            "module/gma3600_sgx_services/parameters/firmware_info":"N",
         }.items():
             p = root / file
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -152,7 +153,7 @@ class InitializerTests(unittest.TestCase):
             root = Path(directory)
             path, status = self.target(root)
             self.write_status(path, status)
-            self.assertEqual(runner.check_capture_target(root, "x86_64", 0)["services_version"], "0.19.1")
+            self.assertEqual(runner.check_capture_target(root, "x86_64", 0)["services_version"], "0.20.0")
             for key, value in (("init_ran", "1"), ("gpu_execution", "enabled"), ("pages_live", "24"),
                                ("buffer_maps", "1"), ("stage_errors", "1"), ("blocked_hw_accesses", "1"),
                                ("allocator", "mmu"), ("bm_allocations", "1"), ("bm_pages", "1"),
@@ -172,7 +173,7 @@ class InitializerTests(unittest.TestCase):
             status.update(live_state="0", live_sealed="0")
             self.write_status(path, status)
             flag = root / "module/gma3600_sgx_services/parameters/firmware_boot"
-            flag.parent.mkdir(parents=True)
+            flag.parent.mkdir(parents=True, exist_ok=True)
             flag.write_text("N")
             # CPU capture can never be armed by an inherited environment variable.
             runner.check_capture_target(root, "x86_64", 0)
@@ -208,6 +209,44 @@ class InitializerTests(unittest.TestCase):
         self.assertFalse(result["init_complete"])
         self.assertEqual(runner.live_boot_status("", {})["outcome"], "firmware_boot_result_unknown")
 
+    def test_firmware_info_requires_matching_module_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);path,status=self.target(root)
+            status.update(live_state="0",live_sealed="0");self.write_status(path,status)
+            boot=root/"module/gma3600_sgx_services/parameters/firmware_boot"
+            boot.write_text("Y")
+            with self.assertRaisesRegex(ValueError,"firmware_info=1"):
+                runner.check_capture_target(root,"x86_64",0,True,True)
+            flag=boot.with_name("firmware_info");flag.write_text("Y")
+            runner.check_capture_target(root,"x86_64",0,True,True)
+            with self.assertRaisesRegex(ValueError,"--firmware-info"):
+                runner.check_capture_target(root,"x86_64",0,True,False)
+
+    def test_firmware_info_checks_fresh_reply_packet_identity_and_all_sizes(self):
+        sizes=[688,480,1224,220,208,60,68,492,56,80,180,68,32]
+        raw=[3,0x1000d,0x1150000,0,0,0x80,0x1000d,0x60218]+sizes
+        packet=[0x173,3,0,0xf4006000,0,0,0,0]
+        csv=lambda words:",".join("%08x"%v for v in words)
+        snapshot={k:"1" for k in ("attempted","issued","complete","polls","read","write","kicker")}
+        snapshot.update(error="0",mismatches="00000000",kick="00000ae8",core_id="01150000",core_revision="0001000d",
+                        raw=csv(raw),expected=csv(sizes),command=csv(packet))
+        trace="INIT2 reserved=00000000 device=00000002 build_options=00060218\nOWNED index=5 handle=0000000b address=f4006000 bytes=84\n"
+        trace+="\n".join("STRUCT index=%d supplied=%d required=0"%(i,v) for i,v in enumerate(sizes))
+        live={"init_complete":True}
+        result=runner.firmware_info_report(snapshot,trace,live)
+        self.assertTrue(result["verified"])
+        self.assertEqual(result["features"]["software_core_id"],0x80) # preserve enum without guessing its numeric mapping
+        self.assertEqual(result["features"]["ddk_build_raw"],0) # never fabricate host DDK version/build
+        for key,value in (("complete","0"),("read","0"),("kicker","2"),("issued","0"),("error","110"),("mismatches","00000100"),("kick","00000900")):
+            self.assertFalse(runner.firmware_info_report({**snapshot,key:value},trace,live)["verified"])
+        for i in range(8,21):
+            changed=raw.copy();changed[i]^=1
+            self.assertFalse(runner.firmware_info_report({**snapshot,"raw":csv(changed)},trace,live)["verified"])
+        changed=packet.copy();changed[3]+=4096
+        self.assertFalse(runner.firmware_info_report({**snapshot,"command":csv(changed)},trace,live)["verified"])
+        self.assertFalse(runner.firmware_info_report(snapshot,trace,{"init_complete":False})["verified"])
+        self.assertFalse(runner.firmware_info_report({},trace,live)["verified"])
+
     def test_capture_rejects_wrong_architecture_privilege_hardware_or_version(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -222,7 +261,7 @@ class InitializerTests(unittest.TestCase):
                 runner.check_capture_target(root, "x86_64", 0)
             device.write_text("0x0be1\n")
             (root / "module/gma3600_sgx_services/version").write_text("0.11.0\n")
-            with self.assertRaisesRegex(ValueError, "services 0.19.1"):
+            with self.assertRaisesRegex(ValueError, "services 0.20.0"):
                 runner.check_capture_target(root, "x86_64", 0)
 
     def test_selftest_command_explicitly_selects_project_owned_fixture(self):

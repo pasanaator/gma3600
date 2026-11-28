@@ -1,0 +1,105 @@
+{
+  "date_client": "2026-11-28",
+  "target": "Intel D2500HN / Debian 13 amd64 / Linux 6.12.117+deb13-amd64",
+  "services_version": "0.20.0",
+  "transport_version": "0.11.0",
+  "host_version": "1.0.4-sgx-host3",
+  "parent_changed": false,
+  "private_transport_and_Intel_libraries_changed": false,
+  "previous_hardware_result": "d2500hn-firmware-boot.json",
+  "new_query_hardware_result": "pending first fixed GETMISCINFO request",
+  "source_pin": "4000c3fb6577ecad4800e4fa2695777643bfaf86",
+  "implementation": [
+    "Additional firmware_info=1 parameter plus matching --firmware-info capture flag; defaults and ordinary CPU/boot-only operation remain unchanged",
+    "Following the proven boot only: publish one zeroed 32-byte fixed GETMISCINFO packet to existing CCB with original validated handler and retained misc GPU VA; ask for 13 structure sizes; no user-supplied command or destination",
+    "Initialize reply, publish packet before write index/event kicker with barriers, acknowledge only idle/APM flags, choose one queue kick from actual native errata macros; no legacy scheduler/power/IRQ APIs",
+    "Independent 500 ms / 10000-poll limit, both READY and CCB consumption required; enforce indices, flags, cache-invalidation whitelist and device/fault checks",
+    "Cached read-only 84-byte reply, packet, expected vector, GPU IDs and diagnostics exposed in firmware_info sysfs; no hardware access when reading status",
+    "Check hardware ID/revision, firmware software revision, masked options and all 13 initializer-supplied sizes. Preserve software core ID as a raw enum with no guessed numeric mapping. Mismatch/timeout/fault retains all resources with containment; no retry or render API.",
+    "Preserve raw DDK version/build fields without inserting host constants; original SGXGetMiscInfoKM host-filled these fields, so raw reply cannot prove self-reported firmware DDK provenance",
+    "Existing one-way parent seal covers original backing, PTEs, roots/reset pages, native binding, common state, module/device/PM references through close or detach until reboot"
+  ],
+  "validation": {
+    "C_suites": 16,
+    "python_unittests": 36,
+    "sanitizers": [
+      "address",
+      "undefined"
+    ],
+    "profiles": {
+      "10131": {
+        "status": "passed",
+        "warnings": 0,
+        "modules": {
+          "host": {
+            "path": "/workspace/gma3600-tools/legacy/info20-release-10131/host/gma3600.ko",
+            "sha256": "8a4c18ff1263c78385f1bda1f18771e694609409be150b2fac5da97e591aa104"
+          },
+          "probe": {
+            "path": "/workspace/gma3600-tools/legacy/info20-release-10131/probe/gma3600_sgx_probe.ko",
+            "sha256": "8448fe9b1e2be6536a72f3808478adabab642f123e8c2287962816c746d63e55"
+          },
+          "services_prepare_only": {
+            "path": "/workspace/gma3600-tools/legacy/info20-release-10131/core/gma3600_sgx_services.ko",
+            "sha256": "e9aa19cf6c2f9e7f79a6c4fd96a3d825c20ac7e25d34b91c8f346732ebea8856"
+          }
+        },
+        "source_tests_log_sha256": "e7f2edec7e72b4ae04d6c5dfbe75788f6655f06390fd694a26d3273c86f7fd41",
+        "live_trial_supported": true
+      },
+      "10141": {
+        "status": "passed",
+        "warnings": 0,
+        "modules": {
+          "host": {
+            "path": "/workspace/gma3600-tools/legacy/info20-release-10141/host/gma3600.ko",
+            "sha256": "81613fdbd3f29384c9e389f538528520fa75105c20f67ca4203a1ba6f87c0f71"
+          },
+          "probe": {
+            "path": "/workspace/gma3600-tools/legacy/info20-release-10141/probe/gma3600_sgx_probe.ko",
+            "sha256": "13c71d47bd9fa767399b0a501d3911dec536507daba28fac06d05e7c4157ecc7"
+          },
+          "services_prepare_only": {
+            "path": "/workspace/gma3600-tools/legacy/info20-release-10141/core/gma3600_sgx_services.ko",
+            "sha256": "1e2f33b5301aedf8a2ee24b37e522f90e4c5e481c3890c43ec029ed630af2d44"
+          }
+        },
+        "source_tests_log_sha256": "e7f2edec7e72b4ae04d6c5dfbe75788f6655f06390fd694a26d3273c86f7fd41",
+        "live_trial_supported": false
+      }
+    },
+    "native_helpers": "Actual native binder, DDK types and new RAM packet/sampling functions; NULL prepared base regression, cache rejection, packet/destination/indices, READY-before-consumption, stale request rejection, malformed flags/indices and sealed lifetime",
+    "provider": "Actual boot controller and live provider with hardware/native boundaries simulated: successful fixed reply, no fabricated DDK IDs, repeat/detach denial, all 13 size mismatches, fault, unavailable device, timeout and stalled-clock independent poll cap",
+    "bridge": "Actual stage/lifetime functions; optional query called exactly once, cached reply persists through lost START copyout and QUERY, then sealed close/detach retains state",
+    "original_Intel_i386_layouts": "Compile-only audit passed against original Intel GPL 20120717 headers and compatibility headers, including 84-byte reply, 7 feature words, 13 size words, command encoding and host acknowledgement offset",
+    "original_Intel_audit_path": "/workspace/gma3600-tools/legacy/info20-final-original-abi/init-abi-report.json",
+    "loader_fixture": "Existing private 0.11.0 project-owned fixture passes under qemu-i386 with current runner; bundle can be reused",
+    "kernel_module_loaded_in_cloud": false,
+    "proprietary_code_executed_in_cloud": false,
+    "new_query_executed_on_hardware": false
+  },
+  "limitations": [
+    "No rendering/accelerated EGL or native amd64 userspace acceleration",
+    "Nine private native layouts still require explicit translation/audit even if the firmware size vector matches the Intel initializer",
+    "DDK version/build slots are normally supplied by host code; only the raw reply is recorded, not a fabricated firmware version",
+    "VGA/desktop responsiveness during the successful boot was not checked; observe during next test",
+    "Sealed state requires reboot; soft reset is not a quiescence/freeing proof",
+    "Software deadlines cannot interrupt hung bus transactions",
+    "The software core ID enum numeric mapping is not defined in public kernel headers; the raw value is recorded, not equated to decimal 545."
+  ],
+  "source_sha256": {
+    "experimental/sgx545/core/gma3600_sgx_native_live.inc": "2ca70a96dea2c821301cf121e9b10f4de661dfca9a9e895b5672d93f29cbb09e",
+    "experimental/sgx545/core/gma3600_sgx_live.c": "c6a391f294f47dc3ce8bc53b429202897033728031c7d5a2d835df25c94b57ab",
+    "experimental/sgx545/core/gma3600_sgx_live.h": "2da118e14eeef4393ec484b07c2e57a848780affde139b88a39e29fe15f9bd78",
+    "experimental/sgx545/core/gma3600_sgx_firmware_info.h": "198d503d1ffe30f0eb6112547798467cf197433f775067f8d5ae3cad61867890",
+    "experimental/sgx545/core/gma3600_sgx_adapter.c": "15e64aabe085449b6abcfe9543f99a6210fccffa80d79d45703fc9fb1b5567e3",
+    "experimental/sgx545/core/gma3600_sgx_bridge.c": "eb8098e9215b47b553d5a93e7fac8c6892528d5cde92def56dfe1320adc0ea20",
+    "experimental/sgx545/core/gma3600_sgx_bridge.h": "2cb0b1989cb23a426e367b47dde4fde1fdd22f99bf73b2b8dbcd16c0ef6eee40",
+    "tests/sgx545_native_source_test.c": "15b40a9dafa7badeaf743cff0b35f108ace4795edce56a1c50286d43adaf1fdd",
+    "tests/sgx545_live_test.c": "f00205f61bf2f1c5e6c3dc2dfe1cd626e4563ebf790eb314d3e8c3242d89db9d",
+    "tests/sgx545_bridge_lifetime_test.c": "29b9604d3841de45e07960d0e0028cff9c04d9bb9d45b739f149f0da96881338",
+    "tests/sgx545_ddk_i386_layout.c": "b68d7fe026630ae2486619594e9bf400a20ddd45a0c7b36bbb5f31e346bb588e",
+    "tools/sgx545_initializer_run.py": "99a2e653f5e2894f7b2302b8308bb06174e958e5b206da23f31bf2473bcc18a3",
+    "tests/test_sgx545_initializer.py": "11d68017990dd4b259c08d44dc3dffcf2f90b6b834c59ae1000c3beb1dc9a4b2"
+  }
+}

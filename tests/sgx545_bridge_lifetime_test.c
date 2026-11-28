@@ -16,7 +16,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 typedef void *IMG_HANDLE;
 typedef struct { unsigned count; void *data[64]; int type[64]; } PVRSRV_HANDLE_BASE;
-struct gma_sgx_bridge_stats { u32 files, connections, errors, heap_handles, init_running, init_ran, stages, staged_buffers, staged_pages, stage_errors, device_allocations, device_pages, device_errors, native_bindings, native_errors, bm_checks, bm_errors, bm_allocations, bm_pages, boot_owners, parent_leases, owner_errors; struct sgx545_live_boot live; u32 live_phase; };
+struct gma_sgx_bridge_stats { u32 files, connections, errors, heap_handles, init_running, init_ran, stages, staged_buffers, staged_pages, stage_errors, device_allocations, device_pages, device_errors, native_bindings, native_errors, bm_checks, bm_errors, bm_allocations, bm_pages, boot_owners, parent_leases, owner_errors; struct sgx545_live_boot live; u32 live_phase; struct gma_sgx_firmware_info info; };
 struct mock_buffer { void *owner; u32 token, bytes, pins; struct gma_sgx_mmu_binding *binding; struct sgx545_content_measure content; };
 struct gma_sgx_buffers { struct mock_buffer slots[32]; };
 static struct mock_buffer *visiting_buffer;
@@ -157,7 +157,10 @@ static int gma3600_sgx_native_cycle(void *device, struct gma_sgx_native_init *sn
 static unsigned native_live, native_stops;
 static void *lease_identity;
 static int fail_lease_acquire, fail_lease_release;
-static bool firmware_enabled;
+static bool firmware_enabled, firmware_info_enabled;
+static unsigned firmware_query_calls;
+static bool gma3600_sgx_firmware_info_enabled(void) { return firmware_info_enabled; }
+int gma_sgx_live_info(struct gma_sgx_live *l) { assert(l->sealed && l->boot.state==GMA_SGX_BOOT_READY);firmware_query_calls++;l->info.attempted=l->info.issued=l->info.complete=1;return 0; }
 static bool gma3600_sgx_firmware_boot_enabled(void) { return firmware_enabled; }
 int gma_sgx_live_start(struct gma_sgx_live *l, const struct sgx545_init2_info32 *info,
     const struct gma_sgx_boot_memory *memory, unsigned count,
@@ -167,8 +170,8 @@ int gma_sgx_live_start(struct gma_sgx_live *l, const struct sgx545_init2_info32 
     l->owner_ops=ops;l->owner=owner;l->identity=identity;l->runtime=runtime;l->attached=1;
     assert(!ops->acquire(owner) && !ops->verify(owner));
     l->boot.phase=GMA_SGX_BOOT_RESET;
-    l->boot.owned=l->sealed=1;l->boot.state=GMA_SGX_BOOT_QUARANTINED;l->boot.error=-ETIMEDOUT;
-    return -ETIMEDOUT;
+    l->boot.owned=l->sealed=1;l->boot.state=firmware_info_enabled ? GMA_SGX_BOOT_READY : GMA_SGX_BOOT_QUARANTINED;l->boot.error=firmware_info_enabled ? 0 : -ETIMEDOUT;
+    return l->boot.error;
 }
 void gma_sgx_live_result(struct gma_sgx_live *l, struct sgx545_live_boot *out)
 { out->state=l->boot.state;out->sealed=l->sealed;out->error=-l->boot.error; }
@@ -888,13 +891,14 @@ static int publish_owner(void *context, const struct sgx545_boot_owner *message)
     return context ? -EFAULT : 0;
 }
 static int publish_live(void *context, const struct sgx545_live_boot *message)
-{ assert(message->sealed==1 && message->error==ETIMEDOUT);return context ? -EFAULT : 0; }
+{ assert(message->sealed==1 && message->error==(firmware_info_enabled ? 0 : ETIMEDOUT));return context ? -EFAULT : 0; }
 static int publish_fifteen(void *context, const struct sgx545_init_stage *message)
 { (void)context; assert(message->buffers == 15 && message->pages == 60); return 0; }
 static void boot_owner_lifetime(void)
 {
     unsigned mode, i;
-    for (mode = 0; mode < 7; mode++) {
+    for (mode = 0; mode < 9; mode++) {
+        firmware_info_enabled=mode>=7;firmware_query_calls=0;
         struct device dev = {0}; struct file file;
         struct gma_sgx_bridge *b = start(&dev);
         struct gma_sgx_file *f = open_(b, &file);
@@ -939,12 +943,14 @@ static void boot_owner_lifetime(void)
             assert(!stage_boot_owner(f,&message,publish_owner,NULL));
             assert(stage_live(f,&live,publish_live,NULL)==-EOPNOTSUPP && !b->stage->live);
             firmware_enabled=true;
-            assert(stage_live(f,&live,publish_live,mode==6 ? &dev : NULL)==(mode==6 ? -EFAULT : 0));
+            assert(stage_live(f,&live,publish_live,(mode==6 || mode==8) ? &dev : NULL)==((mode==6 || mode==8) ? -EFAULT : 0));
             assert(lease_identity && native_live && b->stage->live->sealed);
             assert(b->stats.live_phase == GMA_SGX_BOOT_RESET);
+            assert(firmware_query_calls==(mode>=7) && b->stats.info.complete==(mode>=7));
             query=(struct sgx545_live_boot){.services=1,.device=2,.stage=stage.stage,.operation=SGX545_LIVE_QUERY};
             assert(!stage_live(f,&query,publish_live,NULL));
             assert(b->stats.live_phase == GMA_SGX_BOOT_RESET);
+            assert(firmware_query_calls==(mode>=7) && b->stats.info.complete==(mode>=7));
             query=(struct sgx545_live_boot){.services=1,.device=2,.stage=stage.stage};
             assert(stage_live(f,&query,publish_live,NULL)==-EALREADY);
             assert(stage_abort(b)==-EBUSY && !b->stats.stage_errors && !b->stats.owner_errors);
@@ -954,7 +960,7 @@ static void boot_owner_lifetime(void)
             /* Test-only teardown of mocked hardware. A production sealed
              * owner has no unseal path and remains retained until reboot. */
             b->stage->live->sealed=b->stage->live->boot.owned=0;
-            bridge_stop(b);firmware_enabled=false;empty();continue;
+            bridge_stop(b);firmware_enabled=firmware_info_enabled=false;empty();continue;
         }
         if(mode==0) {
             message=clean;message.operation=SGX545_OWNER_RELEASE;

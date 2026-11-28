@@ -1068,11 +1068,13 @@ static int stage_live(struct gma_sgx_file *f, struct sgx545_live_boot *message,
 		if (!s->live) return -ENOMEM;
 		for (i=0;i<s->count;i++) memory[i]=(struct gma_sgx_boot_memory){s->memory[i].token,
 			s->memory[i].address,s->memory[i].bytes,s->memory[i].flags};
-		gma_sgx_live_start(s->live,&s->boot_info,memory,s->count,&live_owner_ops,f,s,s->runtime);
+		ret = gma_sgx_live_start(s->live,&s->boot_info,memory,s->count,&live_owner_ops,f,s,s->runtime);
+		if (!ret && gma3600_sgx_firmware_info_enabled()) gma_sgx_live_info(s->live);
 	} else if (!s->live) return -ENOENT;
 	gma_sgx_live_result(s->live, message);
 	b->stats.live = *message;
 	b->stats.live_phase = s->live->boot.phase;
+	b->stats.info = s->live->info;
 	if (message->operation == SGX545_LIVE_START)
 		pr_info("gma3600 SGX live boot: state=%u phase=%u sealed=%u init=%08x error=%u reset=%u BIF=%08x fault=%08x; %s\n",
 			message->state,b->stats.live_phase,message->sealed,message->init_status,message->error,message->reset_error,

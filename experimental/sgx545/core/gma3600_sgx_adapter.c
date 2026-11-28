@@ -34,10 +34,14 @@ static bool prepare;
 static bool bridge;
 static bool native_bm;
 static bool firmware_boot;
+static bool firmware_info;
 module_param(prepare, bool, 0444);
 module_param(bridge, bool, 0444);
 module_param(native_bm, bool, 0444);
 module_param(firmware_boot, bool, 0444);
+module_param(firmware_info, bool, 0444);
+MODULE_PARM_DESC(firmware_info, "After explicit live boot, issue one fixed GETMISCINFO request; retain until reboot (default off)");
+bool gma3600_sgx_firmware_info_enabled(void) { return firmware_info; }
 MODULE_PARM_DESC(firmware_boot, "Permit the explicit one-shot firmware ioctl; sealed attempts require reboot (default off)");
 bool gma3600_sgx_firmware_boot_enabled(void) { return firmware_boot; }
 bool gma3600_sgx_native_bm_enabled(void) { return native_bm; }
@@ -215,7 +219,28 @@ static ssize_t services_show(struct device *dev, struct device_attribute *attr,
 		stats.stages, stats.staged_buffers, stats.staged_pages, stats.stage_errors, stats.map_leases, stats.native_bindings, stats.native_errors, stats.bm_checks, stats.bm_errors, native_bm ? "native_bm" : "mmu", stats.bm_allocations, stats.bm_pages, stats.boot_owners, stats.parent_leases, stats.owner_errors, ctx->sgx->host_abi, stats.live.state, stats.live.sealed, stats.live.init_status, stats.live.error, stats.live.bif_status, stats.live.bif_fault, stats.live_phase);
 }
 static DEVICE_ATTR_RO(services);
-static struct attribute *prepare_attrs[] = { &dev_attr_services.attr, NULL };
+static ssize_t firmware_info_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct gma_sgx_prepared *ctx = dev_get_drvdata(dev);
+	struct gma_sgx_bridge_stats stats = {0};
+	struct gma_sgx_firmware_info *f = &stats.info;
+	unsigned int i;
+	ssize_t n;
+	if (!ctx) return sysfs_emit(buf, "state=offline\n");
+	if (ctx->bridge) gma3600_sgx_bridge_stats(ctx->bridge, &stats);
+	n = sysfs_emit(buf, "attempted=%u issued=%u complete=%u polls=%u error=%u mismatches=%08x kick=%08x read=%u write=%u kicker=%u core_id=%08x core_revision=%08x raw=",
+		f->attempted,f->issued,f->complete,f->polls,f->error,f->mismatches,f->kick,
+		f->sample.read,f->sample.write,f->sample.kicker,f->core_id,f->core_revision);
+	for (i=0;i<GMA_SGX_INFO_WORDS;i++) n += sysfs_emit_at(buf,n,"%s%08x",i ? "," : "",f->sample.words[i]);
+	n += sysfs_emit_at(buf,n," expected=");
+	for (i=0;i<GMA_SGX_INFO_SIZES;i++) n += sysfs_emit_at(buf,n,"%s%08x",i ? "," : "",f->expected[i]);
+	n += sysfs_emit_at(buf,n," command=");
+	for (i=0;i<8;i++) n += sysfs_emit_at(buf,n,"%s%08x",i ? "," : "",f->command[i]);
+	n += sysfs_emit_at(buf,n,"\n");
+	return n; /* Cached data only. No queue or MMIO operation on read. */
+}
+static DEVICE_ATTR_RO(firmware_info);
+static struct attribute *prepare_attrs[] = { &dev_attr_services.attr, &dev_attr_firmware_info.attr, NULL };
 ATTRIBUTE_GROUPS(prepare);
 
 static int gma_sgx_prepare_probe(struct auxiliary_device *adev,
@@ -318,5 +343,5 @@ static void __exit gma_sgx_exit(void)
 module_init(gma_sgx_init);
 module_exit(gma_sgx_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("SGX545 CPU-side services preparation; GPU execution disabled");
-MODULE_VERSION("0.19.1");
+MODULE_DESCRIPTION("SGX545 CPU services and opt-in polling firmware diagnostics; no rendering");
+MODULE_VERSION("0.20.0");

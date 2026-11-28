@@ -14,10 +14,11 @@ struct task_struct *test_current=&task;
 int test_in_interrupt;
 static uint32_t registers_[4096];
 static uint64_t clock_us;
+static int info_pending, info_error, info_mismatch, info_started, info_kicks, info_fault, info_bad_kick, stalled;
 static unsigned held, sealed, writes, reads, arms, resets, published, polls, releases, seals;
 static int fail_seal, fail_prepare, fail_arm, never_complete, fault_on_kick, gone, lose_device, bad_native, exhaust_native, wrong_base, allones, dead_reads;
 uint64_t ktime_get_ns(void) { return clock_us*1000; }
-void usleep_range(unsigned low, unsigned high) { assert(high>=low);clock_us+=low; }
+void usleep_range(unsigned low, unsigned high) { assert(high>=low);if(!stalled)clock_us+=low; }
 void wmb(void) { __sync_synchronize(); }
 static unsigned offset_of(const void *p)
 { assert((uintptr_t)p >= (uintptr_t)registers_ && (uintptr_t)p < (uintptr_t)registers_+sizeof(registers_));return (uintptr_t)p-(uintptr_t)registers_; }
@@ -28,6 +29,7 @@ void writel(uint32_t value, void *p)
     assert(!gone && !dead_reads && held && sealed && arms);writes++;
     assert(offset!=0x130 || !value);assert(offset!=0x110 || !value);
     registers_[offset/4]=value;
+    if(offset==0xac8) { assert(info_started);info_kicks++; if(info_fault)registers_[0xc04/4]=1; }
     if(offset==GMA_SGX_BOOT_KICK2) {
         assert(published && resets);
         if(fault_on_kick) { registers_[0xc04/4]=1;registers_[0xc08/4]=0xcafebabe; }
@@ -63,6 +65,20 @@ int gma3600_sgx_native_live_publish(void *runtime)
 { assert(runtime==&task && sealed && resets);published++;return 0; }
 int gma3600_sgx_native_live_status(void *runtime,__u32 *status)
 { assert(runtime==&task && sealed && published);polls++;*status=never_complete ? 0 : 1;return 0; }
+int gma3600_sgx_native_info_begin(void *runtime,__u32 *kick,__u32 command[8])
+{ assert(runtime==&task && live.sealed && !info_started); if(info_error)return -EINVAL;info_started=1;*kick=info_bad_kick ? 0x900 : 0xac8;command[0]=0x173;command[3]=captured_memory[5].address;return 0; }
+int gma3600_sgx_native_info_sample(void *runtime,struct gma_sgx_info_sample *out)
+{
+    unsigned i;
+    assert(runtime==&task && info_started && info_kicks==1);
+    if(info_pending)return -EAGAIN;
+    memset(out,0,sizeof(*out));out->read=out->write=out->kicker=1;out->words[0]=3;
+    out->words[1]=0x1000d;out->words[2]=0x1150000;out->words[5]=0x80;out->words[6]=0x1000d;
+    out->words[7]=captured_info.build_options;
+    for(i=0;i<13;i++)out->words[8+i]=captured_info.struct_sizes[i];
+    if(info_mismatch>=0)out->words[info_mismatch]^=1;
+    return 0;
+}
 static int acquire(void *owner) { assert(owner==&task && !held);held=1;return 0; }
 static int verify(void *owner) { assert(owner==&task && held);return 0; }
 static int release(void *owner) { assert(owner==&task && held && !sealed);held=0;releases++;return 0; }
@@ -72,6 +88,8 @@ static void setup(void)
     /* Independent mock power cycles; production exposes no unseal operation. */
     memset(&live,0,sizeof(live));memset(registers_,0,sizeof(registers_));clock_us=1000;
     held=sealed=writes=reads=arms=resets=published=polls=releases=seals=0;
+    info_pending=info_error=info_started=info_kicks=info_fault=info_bad_kick=stalled=0;info_mismatch=-1;
+    registers_[0x1c/4]=0x1150000;registers_[0x20/4]=0x1000d;
     fail_seal=fail_prepare=fail_arm=never_complete=fault_on_kick=gone=lose_device=bad_native=exhaust_native=wrong_base=allones=dead_reads=0;
 }
 static int start(void)
@@ -96,6 +114,21 @@ int main(void)
     setup();exhaust_native=1;assert(start()==-ETIMEDOUT && held && !published && !releases);
     setup();allones=1;assert(start()==-ENODEV && held && !releases && dead_reads);
     setup();lose_device=1;assert(start()==-ENODEV && held && !published && !releases);
+    setup();assert(gma_sgx_live_info(&live)==-EACCES && !writes && !reads);
+    assert(!start() && !gma_sgx_live_info(&live) && info_kicks==1 && live.info.complete && !live.info.mismatches);
+    before=reads+writes;assert(gma_sgx_live_info(&live)==-EALREADY && before==reads+writes);
+    assert(!live.info.sample.words[3] && !live.info.sample.words[4]); /* No invented DDK version/build. */
+    gma_sgx_live_detach(&live);before=reads+writes;assert(gma_sgx_live_info(&live)==-EACCES && before==reads+writes);
+    setup();assert(!start());info_error=1;assert(gma_sgx_live_info(&live)==-EINVAL && live.info.error==EINVAL && !info_kicks && held && !releases);
+    setup();assert(!start());info_bad_kick=1;assert(gma_sgx_live_info(&live)==-EPROTO && !info_kicks && held && !releases);
+    setup();assert(!start());info_pending=1;assert(gma_sgx_live_info(&live)==-ETIMEDOUT && live.info.polls==10000 && held && !releases);
+    setup();assert(!start());info_pending=stalled=1;assert(gma_sgx_live_info(&live)==-ETIMEDOUT && live.info.polls==10000 && held && !releases);
+    setup();assert(!start());info_fault=1;assert(gma_sgx_live_info(&live)==-EIO && info_kicks==1 && held && !releases);
+    for(unsigned i=8;i<21;i++) {
+        setup();assert(!start());info_mismatch=i;
+        assert(gma_sgx_live_info(&live)==-EPROTO && live.info.complete && live.info.mismatches==(1U<<i) && held && !releases);
+    }
+    setup();assert(!start());gone=1;before=writes+reads;assert(gma_sgx_live_info(&live)==-ENODEV && before==writes+reads && held && !releases);
     puts("SGX live provider tests passed: opt-in bridge boundary, seal-before-MMIO, thread/base/reset gate, status/fault/timeout, disconnect retention and lost-device containment (simulated hardware)");
     return 0;
 }

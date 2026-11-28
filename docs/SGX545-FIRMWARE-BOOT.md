@@ -1,5 +1,9 @@
 # First SGX545 firmware boot
 
+**The 0.19.1 boot passed on the Atom:** [recorded hardware result](../research/sgx545/d2500hn-firmware-boot.json).
+The next 0.20.0 checkpoint is the [fixed firmware identity/size query](SGX545-FIRMWARE-INFO.md).
+The procedure below records the earlier boot-only checkpoint.
+
 Versions: **host 1.0.4-sgx-host3 / services 0.19.1 / transport 0.11.0**.
 The [CPU stage/parent ownership test](../research/sgx545/d2500hn-stage-owner.json)
 passed on the D2500HN, including clean teardown of 15 original allocations / 36
@@ -9,8 +13,8 @@ stopped before sealing with `EINVAL`: zero writes, zero polls, clean resources.
 The prepared native device had no register pointer because the skipped legacy
 part 2 normally assigned it. Version **0.19.1** borrows the held parent's mapping
 into the retained native device image; pre-seal cleanup restores the original
-NULL field. It still rejects a foreign non-NULL mapping. The corrected first
-hardware sequence awaits a new Atom attempt; firmware has not run yet.
+NULL field. It still rejects a foreign non-NULL mapping. The corrected sequence subsequently returned `INIT_COMPLETE` after two polls,
+with no fault requests or reset error. VGA responsiveness was not checked.
 
 ## What this attempts
 

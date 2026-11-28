@@ -1,13 +1,22 @@
 # SGX545 hybrid port for Debian 13 amd64
 
-Current checkpoint: **services 0.19.1 / transport 0.11.0**, using the unchanged
+**SGX firmware boot passed on the Atom** with services 0.19.1:
+[INIT_COMPLETE, two polls, no fault requests](../../research/sgx545/d2500hn-firmware-boot.json).
+VGA responsiveness during that boot was not checked. Services **0.20.0** add
+an opt-in [fixed firmware identity/ABI-size query](../../docs/SGX545-FIRMWARE-INFO.md)
+after boot, using the existing private transport **0.11.0**. That new query is
+not yet hardware tested. Rendering remains disabled and resources stay pinned
+until reboot after sealing. Earlier checkpoint details follow.
+
+
+Prior checkpoint: **services 0.19.1 / transport 0.11.0**, using the unchanged
 host3 parent. The [Atom CPU ownership checkpoint](../../research/sgx545/d2500hn-stage-owner.json)
 passed. The next [explicit polling firmware boot](../../docs/SGX545-FIRMWARE-BOOT.md)
 uses the actual bounded native reset and one kick, with resources retained until
 reboot after sealing. Software validation is recorded in
 [preflight-fix builds](../../research/sgx545/live-preflight-fix-6.12-build.json).
 The first capture stopped before GPU writes with a missing native register
-pointer, fixed in 0.19.1. Firmware boot and 3D acceleration remain unverified.
+pointer, fixed in 0.19.1. That boot later passed; 3D rendering remains unverified.
 The checkpoint chronology below records earlier behavior and test results.
 
 

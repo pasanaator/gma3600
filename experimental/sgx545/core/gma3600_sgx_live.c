@@ -172,6 +172,69 @@ int gma_sgx_live_start(struct gma_sgx_live *l, const struct sgx545_init2_info32 
 	}
 	return ret;
 }
+/* One diagnostic packet following the proven boot. This never enables the
+ * legacy scheduler, arbitrary commands, timers, interrupts or resource frees. */
+int gma_sgx_live_info(struct gma_sgx_live *l)
+{
+	struct gma_sgx_firmware_info *f;
+	__u64 started;
+	__u32 init;
+	unsigned int i;
+	int ret;
+	if (!l || !l->sealed || !l->attached || l->boot.state != GMA_SGX_BOOT_READY) return -EACCES;
+	f = &l->info;
+	if (f->attempted) return -EALREADY;
+	f->attempted = 1;
+	memcpy(f->expected, l->boot.plan.info.struct_sizes, sizeof(f->expected));
+	ret = available(l);
+	if (ret) goto failed;
+	f->core_id = readl((void __iomem *)l->registers + 0x1c);
+	f->core_revision = readl((void __iomem *)l->registers + 0x20);
+	if (f->core_id == ~0U || f->core_revision == ~0U) { l->io_error=ret=-ENODEV; goto failed; }
+	started = now(l);
+	ret = gma3600_sgx_native_info_begin(l->runtime, &f->kick, f->command);
+	if (ret) goto failed;
+	if (f->kick != 0xac8 && f->kick != 0xae8) { ret=-EPROTO; goto failed; }
+	ret = available(l);
+	if (ret) goto failed;
+	if (now(l)-started >= GMA_SGX_INFO_DEADLINE_US) { ret=-ETIMEDOUT; goto failed; }
+	/* A readback error can follow a delivered kick. Always retain ownership. */
+	f->issued = 1;
+	write_raw(l, f->kick, 1);
+	if (l->io_error) { ret=l->io_error; goto failed; }
+	for (f->polls=0; f->polls < GMA_SGX_INFO_DEADLINE_US / GMA_SGX_BOOT_POLL_US; ) {
+		if (now(l)-started >= GMA_SGX_INFO_DEADLINE_US) break;
+		f->polls++;
+		ret = status(l, &init); /* Includes BIF fault/device disappearance checks. */
+		if (ret) goto failed;
+		ret = gma3600_sgx_native_info_sample(l->runtime, &f->sample);
+		if (!ret) {
+			if (now(l)-started >= GMA_SGX_INFO_DEADLINE_US) break;
+			f->complete = 1;
+			/* No synthetic DDK version/build: those slots are host-filled in
+			 * the legacy driver. Preserve the raw firmware data, including zero. */
+			if (f->sample.words[1] != f->core_revision) f->mismatches |= 1U;
+			if (f->sample.words[2] != f->core_id) f->mismatches |= 2U;
+			/* SW core ID is a firmware enum with no numeric definition in
+			 * the public kernel headers. Preserve it; do not guess 545. */
+			if (!f->sample.words[6] || f->sample.words[6] != f->core_revision) f->mismatches |= 8U;
+			if ((f->sample.words[7] ^ l->boot.plan.info.build_options) & 0xffc5fc86U) f->mismatches |= 16U;
+			for (i=0; i<GMA_SGX_INFO_SIZES; i++)
+				if (f->sample.words[8+i] != f->expected[i]) f->mismatches |= 1U << (8+i);
+			snapshot(l);
+			if (l->io_error || (l->bif_status & 0xffffU)) { ret=l->io_error ? l->io_error : -EIO; goto failed; }
+			if (f->mismatches) { ret=-EPROTO; goto failed; }
+			return 0;
+		}
+		if (ret != -EAGAIN) goto failed;
+		delay(l, GMA_SGX_BOOT_POLL_US);
+	}
+	ret = -ETIMEDOUT;
+failed:
+	f->error = -ret;
+	gma_sgx_boot_stop(&l->boot); /* Best-effort containment; never release the sealed owner. */
+	return ret;
+}
 void gma_sgx_live_result(struct gma_sgx_live *l, struct sgx545_live_boot *out)
 {
 	out->state=l->boot.state; out->sealed=l->sealed; out->init_status=l->boot.status;

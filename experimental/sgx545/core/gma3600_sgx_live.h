@@ -3,6 +3,7 @@
 #define GMA_SGX_LIVE_H
 #include "gma3600_sgx_boot.h"
 #include "gma3600_sgx_live_native.h"
+#include "gma3600_sgx_firmware_info.h"
 struct task_struct;
 struct gma_sgx_live_owner_ops {
 	int (*acquire)(void *owner);
@@ -11,6 +12,7 @@ struct gma_sgx_live_owner_ops {
 };
 struct gma_sgx_live {
 	struct gma_sgx_boot boot;
+	struct gma_sgx_firmware_info info;
 	struct gma_sgx_live_roots roots;
 	const struct gma_sgx_live_owner_ops *owner_ops;
 	void *owner, *identity, *runtime, *registers;
@@ -22,6 +24,7 @@ struct gma_sgx_live {
 int gma_sgx_live_start(struct gma_sgx_live *live, const struct sgx545_init2_info32 *info,
 	const struct gma_sgx_boot_memory *memory, unsigned int count,
 	const struct gma_sgx_live_owner_ops *ops, void *owner, void *identity, void *runtime);
+int gma_sgx_live_info(struct gma_sgx_live *live);
 void gma_sgx_live_result(struct gma_sgx_live *live, struct sgx545_live_boot *out);
 void gma_sgx_live_detach(struct gma_sgx_live *live);
 /* Default native MMIO stays blocked. Only the owning task in a bounded reset

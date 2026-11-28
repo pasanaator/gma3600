@@ -1,5 +1,14 @@
 # Intel GMA 3600 (Cedar Trail) Modern Linux DRM/KMS Driver
 
+**SGX firmware boot passed on the Atom** with services 0.19.1:
+[INIT_COMPLETE, two polls, no fault requests](research/sgx545/d2500hn-firmware-boot.json).
+VGA responsiveness during that boot was not checked. Services **0.20.0** add
+an opt-in [fixed firmware identity/ABI-size query](docs/SGX545-FIRMWARE-INFO.md)
+after boot, using the existing private transport **0.11.0**. That new query is
+not yet hardware tested. Rendering remains disabled and resources stay pinned
+until reboot after sealing. Earlier checkpoint details follow.
+
+
 Development status: version 1.0.4 has user-confirmed visible VGA test patterns at
 1024x768/60 and 1920x1080/60 on an Intel D2500HN with Debian 13 / Linux 6.12.117.
 TTY text renders correctly; stale contents after late driver takeover clear with
@@ -41,8 +50,8 @@ Services **0.19.1** and transport **0.11.0** add an explicit, one-shot
 `firmware_boot=1` and `--capture --firmware-boot`; defaults still run CPU checks.
 Once sealed, resources remain pinned until reboot, on success or failure.
 The [first attempt](research/sgx545/d2500hn-live-preflight.json) stopped before
-GPU writes; 0.19.1 fixes its missing native register pointer. Firmware boot
-remains unverified. This does not enable 3D rendering; the desktop still uses llvmpipe. The working host3 parent can be reused.
+GPU writes; 0.19.1 fixed the missing native pointer and subsequently booted
+firmware successfully. The next identity/size query remains unverified. This does not enable 3D rendering; the desktop still uses llvmpipe. The working host3 parent can be reused.
 The separated legacy SGX core now builds against 6.12.117; runtime rendering,
 the complete i386 compat bridge, and presentation remain unfinished. The normal
 1.0.4 display build stays the default. See also the

@@ -109,3 +109,79 @@ int gma3600_sgx_native_live_status(void *runtime, __u32 *status)
 	*status = b->dev->psSGXHostCtl->ui32InitStatus;
 	return 0;
 }
+
+#include "gma3600_sgx_firmware_info.h"
+_Static_assert((__u32)SGX_BUILD_OPTION_MASK == 0xffc5fc86U, "fixed diagnostic build option mask");
+_Static_assert(offsetof(SGXMKIF_HOST_CTL, ui32InterruptClearFlags) == 36, "diagnostic host ack offset");
+_Static_assert(EUR_CR_CORE_ID == 0x1c && EUR_CR_CORE_REVISION == 0x20, "diagnostic identity offsets");
+_Static_assert(sizeof(PVRSRV_SGX_MISCINFO_INFO) == 84, "original Intel misc reply");
+_Static_assert(offsetof(PVRSRV_SGX_MISCINFO_INFO, sSGXFeatures) == 4, "features offset");
+_Static_assert(sizeof(PVRSRV_SGX_MISCINFO_FEATURES) == 28, "no debug/padding variant");
+_Static_assert(offsetof(PVRSRV_SGX_MISCINFO_INFO, sSGXStructSizes) == 32, "size vector offset");
+_Static_assert(sizeof(SGX_MISCINFO_STRUCT_SIZES) == 52 && sizeof(SGXMKIF_COMMAND) == 32, "original Intel command and sizes");
+_Static_assert(offsetof(SGXMKIF_COMMAND, ui32Data[1]) == 12 && SGXMKIF_CMD_GETMISCINFO == 6, "fixed request encoding");
+_Static_assert(EUR_CR_EVENT_KICK == 0xac8 && EUR_CR_EVENT_KICK2 == 0xae8, "fixed queue kick offsets");
+
+int gma3600_sgx_native_info_begin(void *runtime, __u32 *kick, __u32 command[8])
+{
+	struct gma_sgx_native_runtime_state *b = runtime;
+	PVRSRV_SGXDEV_INFO *d;
+	PVRSRV_KERNEL_MEM_INFO *mem;
+	PVRSRV_SGX_MISCINFO_INFO *misc;
+	SGXMKIF_COMMAND request = {0};
+	if (!b || !b->hardware_owned || !kick || !command) return -EINVAL;
+	d = b->dev; mem = d->psKernelSGXMiscMemInfo;
+	if (!d->pvRegsBaseKM || !mem || !mem->pvLinAddrKM || mem->uAllocSize < sizeof(*misc) ||
+	    !mem->sDevVAddr.uiAddr || d->aui32HostKickAddr[SGXMKIF_CMD_GETMISCINFO] != 0x173 ||
+	    d->psSGXHostCtl->ui32InitStatus != PVRSRV_USSE_EDM_INIT_COMPLETE) return -EINVAL;
+	OSMemoryBarrier();
+	/* One fresh command after boot, never a general queue or a retry. */
+	if (d->psKernelCCBCtl->ui32ReadOffset || d->psKernelCCBCtl->ui32WriteOffset ||
+	    *d->pui32KernelCCBEventKicker) return -EBUSY;
+	/* Only the directory/table invalidates used by the existing pinned heaps.
+	 * Other cache requests require scheduler/errata paths outside this trial. */
+	if (d->ui32CacheControl & ~(SGXMKIF_CC_INVAL_BIF_PT | SGXMKIF_CC_INVAL_BIF_PD)) return -EOPNOTSUPP;
+	misc = mem->pvLinAddrKM;
+	OSMemSet(misc, 0, sizeof(*misc));
+	misc->ui32MiscInfoFlags = PVRSRV_USSE_MISCINFO_GET_STRUCT_SIZES;
+	request.ui32ServiceAddress = d->aui32HostKickAddr[SGXMKIF_CMD_GETMISCINFO];
+	request.ui32CacheControl = d->ui32CacheControl;
+	request.ui32Data[1] = mem->sDevVAddr.uiAddr;
+	OSMemCopy(&d->psKernelCCB->asCommands[0], &request, sizeof(request));
+	OSMemCopy(command, &request, sizeof(request));
+	d->ui32CacheControl = 0;
+	d->psSGXHostCtl->ui32InterruptClearFlags |= PVRSRV_USSE_EDM_INTERRUPT_IDLE | PVRSRV_USSE_EDM_INTERRUPT_ACTIVE_POWER;
+	OSMemoryBarrier(); /* Publish the fully initialized packet before its index. */
+	d->psKernelCCBCtl->ui32WriteOffset = 1;
+	*d->pui32KernelCCBEventKicker = 1;
+	OSMemoryBarrier();
+#if defined(FIX_HW_BRN_26620) && defined(SGX_FEATURE_SYSTEM_CACHE) && !defined(SGX_BYPASS_SYSTEM_CACHE)
+	*kick = EUR_CR_EVENT_KICK2;
+#else
+	*kick = EUR_CR_EVENT_KICK;
+#endif
+	return 0;
+}
+int gma3600_sgx_native_info_sample(void *runtime, struct gma_sgx_info_sample *out)
+{
+	struct gma_sgx_native_runtime_state *b = runtime;
+	PVRSRV_SGXDEV_INFO *d;
+	volatile IMG_UINT32 *words;
+	unsigned int i;
+	if (!b || !b->hardware_owned || !out) return -EINVAL;
+	d = b->dev;
+	words = d->psKernelSGXMiscMemInfo->pvLinAddrKM;
+	OSMemoryBarrier();
+	for (i=0; i<GMA_SGX_INFO_WORDS; i++) out->words[i] = words[i];
+	out->read = d->psKernelCCBCtl->ui32ReadOffset;
+	out->write = d->psKernelCCBCtl->ui32WriteOffset;
+	out->kicker = *d->pui32KernelCCBEventKicker;
+	OSMemoryBarrier();
+	if (out->read > 1 || out->write != 1 || out->kicker != 1 || (out->words[0] & ~3U)) return -EPROTO;
+	/* A sample taken before READY may contain an in-progress reply. The next
+	 * poll rereads it; completed data is copied only after observing READY. */
+	if (!(out->words[0] & PVRSRV_USSE_MISCINFO_READY) || out->read != 1) return -EAGAIN;
+	OSMemoryBarrier();
+	for (i=0; i<GMA_SGX_INFO_WORDS; i++) out->words[i] = words[i];
+	return (out->words[0] & 1U) && !(out->words[0] & ~3U) ? 0 : -EPROTO;
+}

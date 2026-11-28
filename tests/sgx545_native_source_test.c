@@ -192,6 +192,7 @@ int main(void)
         void *runtime=NULL;
         struct sgx545_native_cycle result={0};
         struct gma_sgx_live_roots roots;
+        snapshot.info.aui32HostKickAddr[6] = 0x173;
         assert(!gma3600_sgx_native_begin(&node,&snapshot,&runtime,&result));
 #if SGX_CORE_REV == 10131
         assert(!gma3600_sgx_native_live_prepare(runtime,(void *)(uintptr_t)0x100000000ULL,&roots));
@@ -210,6 +211,43 @@ int main(void)
           reset_result=PVRSRV_ERROR_TIMEOUT;
           assert(gma3600_sgx_native_live_reset(runtime,&error)==-ETIMEDOUT && error==PVRSRV_ERROR_TIMEOUT);
           reset_result=0;assert(!gma3600_sgx_native_live_reset(runtime,&error) && !error);
+        }
+        {
+            __u32 kick=0, command[8]={0};
+            struct gma_sgx_info_sample sample;
+            unsigned *raw=memory[5].linear;
+            dev.ui32CacheControl=8;
+            assert(gma3600_sgx_native_info_begin(runtime,&kick,command)==-EOPNOTSUPP);
+            assert(!raw[0] && !dev.psKernelCCBCtl->ui32WriteOffset);
+            dev.ui32CacheControl=3;
+            assert(!gma3600_sgx_native_info_begin(runtime,&kick,command));
+#if defined(FIX_HW_BRN_26620) && defined(SGX_FEATURE_SYSTEM_CACHE) && !defined(SGX_BYPASS_SYSTEM_CACHE)
+            assert(kick==0xae8);
+#else
+            assert(kick==0xac8);
+#endif
+            assert(command[0]==0x173 && command[1]==3 && command[3]==snapshot.memory[5].sDevVAddr.uiAddr);
+            for(i=0;i<8;i++) if(i!=0 && i!=1 && i!=3)assert(!command[i]);
+            assert(!memcmp(command,&dev.psKernelCCB->asCommands[0],32));
+            assert(raw[0]==2 && !dev.psKernelCCBCtl->ui32ReadOffset && dev.psKernelCCBCtl->ui32WriteOffset==1);
+            assert(*dev.pui32KernelCCBEventKicker==1 && !dev.ui32CacheControl);
+            assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EAGAIN);
+            raw[0]=3;
+            assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EAGAIN); /* READY before consumption */
+            dev.psKernelCCBCtl->ui32ReadOffset=1;
+            for(i=1;i<21;i++)raw[i]=i;
+            assert(!gma3600_sgx_native_info_sample(runtime,&sample) && !memcmp(raw,sample.words,84));
+            assert(sample.read==1 && sample.write==1 && sample.kicker==1);
+            assert(gma3600_sgx_native_info_begin(runtime,&kick,command)==-EBUSY);
+            raw[0]=7;assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EPROTO);raw[0]=3;
+            dev.psKernelCCBCtl->ui32ReadOffset=256;assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EPROTO);
+            dev.psKernelCCBCtl->ui32ReadOffset=1;dev.psKernelCCBCtl->ui32WriteOffset=2;
+            assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EPROTO);
+            dev.psKernelCCBCtl->ui32WriteOffset=1;*dev.pui32KernelCCBEventKicker=2;
+            assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EPROTO);
+            /* Fixture-only power cycle: restore RAM offsets for ordinary test teardown. */
+            dev.psKernelCCBCtl->ui32ReadOffset=dev.psKernelCCBCtl->ui32WriteOffset=0;
+            *dev.pui32KernelCCBEventKicker=0;
         }
         /* Test-only power-cycle cleanup; no production unarm API exists. */
         ((struct gma_sgx_native_runtime_state *)runtime)->hardware_owned=0;

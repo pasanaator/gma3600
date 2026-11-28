@@ -43,7 +43,7 @@ def services_status(sysroot=Path("/sys")):
     return {item.split("=", 1)[0]: item.split("=", 1)[1] for item in text.split()}
 
 
-def check_capture_target(sysroot=Path("/sys"), architecture=None, uid=None, firmware_boot=False):
+def check_capture_target(sysroot=Path("/sys"), architecture=None, uid=None, firmware_boot=False, firmware_info=False):
     if (platform.machine() if architecture is None else architecture) != "x86_64":
         raise ValueError("Real capture requires Debian amd64 on the Intel Atom")
     if (os.geteuid() if uid is None else uid) != 0:
@@ -55,12 +55,17 @@ def check_capture_target(sysroot=Path("/sys"), architecture=None, uid=None, firm
         raise ValueError("PCI display parent must be gma3600")
     host = (sysroot / "module/gma3600/version").read_text().strip()
     child = (sysroot / "module/gma3600_sgx_services/version").read_text().strip()
-    if host != "1.0.4-sgx-host3" or child != "0.19.1":
-        raise ValueError("Capture currently requires host3 and services 0.19.1")
+    if host != "1.0.4-sgx-host3" or child != "0.20.0":
+        raise ValueError("Capture currently requires host3 and services 0.20.0")
     if firmware_boot:
         flag = sysroot / "module/gma3600_sgx_services/parameters/firmware_boot"
         if flag.read_text().strip() not in ("Y", "1"):
             raise ValueError("Live boot requires loading the services child with firmware_boot=1")
+    if firmware_boot:
+        flag = sysroot / "module/gma3600_sgx_services/parameters/firmware_info"
+        armed = flag.read_text().strip() in ("Y", "1")
+        if armed != firmware_info:
+            raise ValueError("--firmware-info must match the loaded firmware_info=1 parameter")
     status = services_status(sysroot)
     if firmware_boot and any(status.get(key) != "0" for key in ("live_state", "live_sealed")):
         raise ValueError("Live boot requires a fresh child; a sealed attempt requires reboot")
@@ -110,6 +115,47 @@ def live_boot_status(stderr, after):
     phase_name = phases[int(phase)] if phase.isdecimal() and int(phase) < len(phases) else "unavailable"
     return {"phase": phase_name, "result": result or None, "resources_retained": retained, "retained_ownership_verified": ownership_ok,
             "result_matches_sysfs": agrees, "init_complete": complete, "reboot_required": retained or not result, "outcome": outcome}
+
+
+def firmware_info_status(sysroot=Path("/sys")):
+    files = list((sysroot / "bus/auxiliary/devices").glob("gma3600.sgx.*/firmware_info"))
+    if len(files) != 1:
+        raise ValueError("Expected one cached firmware_info snapshot")
+    return dict(item.split("=", 1) for item in files[0].read_text().split())
+
+
+def firmware_info_report(snapshot, stderr, live):
+    """Interpret the original 84-byte reply without substituting host build IDs."""
+    try:
+        out = {k: int(snapshot[k], 16 if k in ("mismatches", "kick", "core_id", "core_revision") else 10)
+               for k in ("attempted", "issued", "complete", "polls", "error", "mismatches", "kick", "read", "write", "kicker", "core_id", "core_revision")}
+        for key, count in (("raw",21), ("expected",13), ("command",8)):
+            if not re.fullmatch(r"[0-9a-f]{8}(?:,[0-9a-f]{8}){" + str(count-1) + r"}", snapshot[key]):
+                raise ValueError("Malformed " + key)
+            out[key] = [int(v,16) for v in snapshot[key].split(",")]
+        raw = out["raw"]
+        structs = re.findall(r"^STRUCT index=(\d+) supplied=(\d+) required=\d+$", stderr, re.M)
+        vector = [int(n) for _, n in structs]
+        vector_ok = len(structs)==13 and [int(i) for i,_ in structs]==list(range(13)) and vector==out["expected"]==raw[8:]
+        misc = re.findall(r"^OWNED index=5 handle=[0-9a-f]+ address=([0-9a-f]+) ", stderr, re.M)
+        options = re.findall(r"^INIT2 reserved=[0-9a-f]+ device=[0-9a-f]+ build_options=([0-9a-f]+)$", stderr, re.M)
+        packet = out["command"]
+        packet_ok = len(misc)==1 and packet[0]==0x173 and not packet[1]&~3 and packet[3]==int(misc[0],16) and not any(packet[i] for i in (2,4,5,6,7))
+        identity_ok = (raw[1]==out["core_revision"] and raw[2]==out["core_id"] and raw[6]==raw[1]!=0
+                       and len(options)==1 and not ((raw[7]^int(options[0],16))&0xffc5fc86))
+        out["features"] = dict(zip(("core_revision","core_id","ddk_version_raw","ddk_build_raw","software_core_id","software_core_revision","build_options"),raw[1:8]))
+        out["structure_sizes_match_initializer"] = vector_ok
+        out["identity_matches"] = bool(identity_ok)
+        out["software_core_id_encoding"] = "Raw firmware enum; numeric mapping is not defined by the public kernel headers"
+        out["packet_verified"] = bool(packet_ok)
+        out["verified"] = bool(live and live["init_complete"] and out["attempted"]==out["issued"]==out["complete"]==1 and
+                               out["read"]==out["write"]==out["kicker"]==1 and raw[0] in (1,3) and 0<out["polls"]<=10000 and
+                               out["kick"] in (0xac8,0xae8) and not out["error"] and not out["mismatches"] and vector_ok and identity_ok and packet_ok)
+        out["ddk_build_identity"] = "Raw slots only; legacy host code normally supplies version/build, so this does not prove firmware DDK provenance"
+        out["native_private_layouts"] = "Nine private layouts still need bridge/native translation before rendering"
+        return out
+    except (KeyError, TypeError, ValueError) as error:
+        return {"verified":False, "status_error":str(error), "snapshot":snapshot}
 
 
 def startup_inputs(stderr):
@@ -333,10 +379,13 @@ def main():
     mode.add_argument("--selftest", action="store_true", help="only project-owned fixture; no driver/hardware needed")
     mode.add_argument("--capture", action="store_true", help="invoke the unmodified Intel initializer on the verified Atom")
     parser.add_argument("--firmware-boot", action="store_true", help="one polling-only hardware boot; sealed resources remain until reboot")
+    parser.add_argument("--firmware-info", action="store_true", help="after boot, issue one fixed firmware identity/size query; needs firmware_info=1")
     parser.add_argument("--report", type=Path, help="new JSON file, required for capture")
     parser.add_argument("--qemu", type=Path, help="i386 emulator for the open-source selftest only")
     args = parser.parse_args()
     try:
+        if args.firmware_info and not args.firmware_boot:
+            raise ValueError("--firmware-info requires --capture --firmware-boot")
         if args.firmware_boot and not args.capture:
             raise ValueError("--firmware-boot requires --capture")
         bundle = args.bundle.resolve(strict=True)
@@ -348,11 +397,11 @@ def main():
                 raise ValueError("Real capture must run natively on the Intel hardware")
             if not args.report or args.report.exists():
                 raise ValueError("Capture needs --report pointing to a new JSON file")
-            before = check_capture_target(firmware_boot=True) if args.firmware_boot else check_capture_target()
+            before = check_capture_target(firmware_boot=True, firmware_info=args.firmware_info) if args.firmware_boot else check_capture_target()
             # Establish a writable, exclusive report before calling proprietary
             # code. Even an interrupted helper leaves a pending-capture record.
             report_stream = args.report.open("x")
-            report_stream.write(json.dumps({"schema": 1, "outcome": "capture_pending", "firmware_boot_requested": args.firmware_boot, "before": before}) + "\n")
+            report_stream.write(json.dumps({"schema": 1, "outcome": "capture_pending", "firmware_boot_requested": args.firmware_boot, "firmware_info_requested":args.firmware_info, "before": before}) + "\n")
             report_stream.flush()
         # Ignore external loader overrides and desktop configuration. These
         # private libraries are never added to the system linker configuration.
@@ -400,7 +449,19 @@ def main():
         live = live_boot_status(stderr, after) if args.firmware_boot else None
         if live:
             outcome = live["outcome"]
-        report = {"schema": 1, "outcome": outcome, "firmware_boot_requested": args.firmware_boot, "firmware_boot": live, "initializer_process_exit": code, "before": before,
+        info = None
+        if args.firmware_info:
+            try:
+                info = firmware_info_report(firmware_info_status(),stderr,live)
+            except (OSError,ValueError) as error:
+                info = {"verified":False,"status_error":str(error)}
+            if info["verified"]:
+                outcome = "firmware_info_verified_resources_retained"
+            elif live and live["resources_retained"] and info.get("attempted"):
+                outcome = "firmware_info_failed_resources_retained"
+            elif live and live["init_complete"]:
+                outcome = "firmware_info_result_unknown_resources_retained"
+        report = {"schema": 1, "firmware_info_requested":args.firmware_info, "firmware_info":info, "outcome": outcome, "firmware_boot_requested": args.firmware_boot, "firmware_boot": live, "initializer_process_exit": code, "before": before,
                   "transport_version": manifest["transport_version"],
                   "handoff": handoff,
                   "contents": contents,
@@ -411,7 +472,7 @@ def main():
                   "after": after, "resources_clean": cleanup_ok, "stdout": stdout, "stderr": stderr,
                   "bridge_commands": [int(n) for n in re.findall(r"^BRIDGE command=(\d+)", stderr, re.M)],
                   "bundle_artifact_sha256": manifest["artifact_sha256"],
-                  "scope": "First polling-only firmware boot; no render submission or acceleration" if args.firmware_boot else "Unmodified Intel initializer and userspace services; private libdrm transport; GPU execution disabled"}
+                  "scope": "Fixed polling-only firmware identity/size query; no rendering" if args.firmware_info else "First polling-only firmware boot; no render submission or acceleration" if args.firmware_boot else "Unmodified Intel initializer and userspace services; private libdrm transport; GPU execution disabled"}
         report_stream.seek(0)
         report_stream.write(json.dumps(report, indent=2) + "\n")
         report_stream.truncate()
@@ -421,11 +482,14 @@ def main():
             print("Firmware boot outcome:", outcome)
             print("Saved kernel result:", live["result"])
             print("Firmware boot phase:", live["phase"])
+            if info:
+                print("Firmware identity/size query verified:",info["verified"])
+                print("Firmware reply:",info.get("features",info))
             print("Retained ownership verified:", live["retained_ownership_verified"])
             if live["reboot_required"]:
                 print("Keep SSH connected to collect this report, sysfs and dmesg, then reboot. Do not unload or retry the child.")
             print("This does not enable 3D acceleration. The legacy initializer failure is intentional after the private boot attempt.")
-            return 0 if live["init_complete"] else 1
+            return 0 if (info["verified"] if info is not None else live["init_complete"]) else 1
         if startup["complete"]:
             print("Ordered firmware register scripts and boot controls captured for review:", startup["sha256"])
         if outcome == "boot_owner_verified_with_clean_resources":

@@ -156,3 +156,15 @@ INIT_FIELD(ui32ClkGateStatusMask, clock_status_mask);
 INIT_FIELD(ui32CacheControl, cache_control);
 INIT_FIELD(asInitDevData, dev_data);
 INIT_FIELD(asInitMemHandles, mem_handles);
+
+/* Used by the one fixed firmware GETMISCINFO diagnostic, under both the
+ * original Intel and compatibility headers. No proprietary code is executed. */
+_Static_assert(sizeof(PVRSRV_SGX_MISCINFO_INFO) == 84, "firmware reply bytes");
+_Static_assert(sizeof(PVRSRV_SGX_MISCINFO_FEATURES) == 28, "seven feature words");
+_Static_assert(__builtin_offsetof(PVRSRV_SGX_MISCINFO_INFO, sSGXFeatures) == 4, "feature reply offset");
+_Static_assert(__builtin_offsetof(PVRSRV_SGX_MISCINFO_INFO, sSGXStructSizes) == 32, "size reply offset");
+_Static_assert(sizeof(SGX_MISCINFO_STRUCT_SIZES) == 52, "13 firmware size words");
+_Static_assert(sizeof(SGXMKIF_COMMAND) == 32 && __builtin_offsetof(SGXMKIF_COMMAND, ui32Data[1]) == 12, "fixed packet encoding");
+_Static_assert(SGXMKIF_CMD_GETMISCINFO == 6, "fixed diagnostic handler slot");
+
+_Static_assert(__builtin_offsetof(SGXMKIF_HOST_CTL, ui32InterruptClearFlags) == 36, "fixed diagnostic host acknowledgement offset");

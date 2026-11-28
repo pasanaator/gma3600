@@ -7,7 +7,7 @@
   "parent_changed": false,
   "private_transport_or_Intel_libraries_changed": false,
   "previous_hardware_result": "d2500hn-live-preflight.json",
-  "hardware_firmware_execution_verified": false,
+  "hardware_firmware_execution_verified": true,
   "source_pin": "4000c3fb6577ecad4800e4fa2695777643bfaf86",
   "problem": "Prepared DevInitSGXPart1 state leaves pvRegsBaseKM NULL; blocked legacy DevInitSGXPart2KM was its only assignment. Live preflight compared NULL to the parent mapping and returned EINVAL.",
   "fix": "Validate all preconditions, reject NULL input and foreign existing mappings, then borrow the parent mapping into the native device and expected integrity image. Before seal, native_end restores the saved pointer/timing without acquiring/unmapping an MMIO resource. After seal, existing retention still prevents cleanup.",
@@ -69,7 +69,7 @@
     },
     "kernel_module_loaded_in_cloud": false,
     "proprietary_code_executed_in_cloud": false,
-    "hardware_retest": "pending services 0.19.1 on the Atom"
+    "hardware_retest": "Passed actual INIT_COMPLETE on Atom; see d2500hn-firmware-boot.json. VGA responsiveness was not checked."
   },
   "source_sha256": {
     "experimental/sgx545/core/gma3600_sgx_native_live.inc": "5cff84ea7f5ff055ca3afbc2dfbddbd91119065441dac4dbd8bd28f7dfaab940",

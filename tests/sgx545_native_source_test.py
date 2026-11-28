@@ -25,13 +25,13 @@ def main():
     code = extract_function(source, "static IMG_UINT32 DeinitDevInfo(")
     code += extract_function(source, "static PVRSRV_ERROR InitDevInfo(")
     code += "\n".join(line for line in (root / "experimental/sgx545/core/gma3600_sgx_native.inc").read_text().splitlines() if not line.startswith("#include"))
-    code += '\n#include "sgxmmu.h"\n#include "sysinfo.h"\n#include "gma3600_sgx_live_native.h"\n'
+    code += '\n#include "sgxmmu.h"\n#include "sysinfo.h"\n#include "gma3600_sgx_live_native.h"\n#include "gma3600_sgx_firmware_info.h"\n'
     code += "\n".join(line for line in (root / "experimental/sgx545/core/gma3600_sgx_native_live.inc").read_text().splitlines() if not line.startswith("#include"))
     (output / "native_functions.inc").write_text(code)
     for rev in ("10131", "10141"):
         command = [os.environ.get("HOSTCC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-D__KERNEL__", "-DLINUX", "-I", str(output), "-I", str(output / "include4"),
-                   "-DTRANSFER_QUEUE", "-DPVR_SECURE_HANDLES", "-DPVR_ABI_COMPAT=1,7,862890", "-DSGX545", "-DSGX_CORE_REV=" + rev,
+                   "-DSGX_FEATURE_SYSTEM_CACHE", "-DTRANSFER_QUEUE", "-DPVR_SECURE_HANDLES", "-DPVR_ABI_COMPAT=1,7,862890", "-DSGX545", "-DSGX_CORE_REV=" + rev,
                    "-DSUPPORT_PERCONTEXT_PB", "-DSUPPORT_SGX_HWPERF", "-DSUPPORT_HW_RECOVERY", "-DSUPPORT_SGX_LOW_LATENCY_SCHEDULING", "-DSUPPORT_SGX_NEW_STATUS_VALS"]
         for path in (core / "include4", core / "services4/include", core / "services4/srvkm/include", core / "services4/srvkm/hwdefs",
                      core / "services4/srvkm/devices/sgx", core / "services4/system/cedarview_linux", root / "experimental/sgx545/abi", root / "experimental/sgx545/core"):
