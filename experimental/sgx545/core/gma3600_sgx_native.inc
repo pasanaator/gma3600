@@ -18,6 +18,7 @@ struct gma_sgx_native_runtime_state {
 	struct sgx545_native_cycle result;
 	IMG_UINT32 kicker;
 	__u64 published;
+	IMG_BOOL job_active;
 	IMG_BOOL hardware_owned;
 };
 

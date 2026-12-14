@@ -235,6 +235,84 @@ failed:
 	gma_sgx_boot_stop(&l->boot); /* Best-effort containment; never release the sealed owner. */
 	return ret;
 }
+/* Synchronous execution keeps the file's mappings pinned throughout a job.
+ * The firmware may consume a ring slot long before the tile/3D engines finish.
+ * Any ambiguous delivery or completion poisons the retained owner. */
+#define GMA_SGX_JOB_TIMEOUT_US 2000000U
+int gma_sgx_live_execute(struct gma_sgx_live *l, struct gma_sgx_job *job)
+{
+	__u32 init, kick, i;
+	__u64 started;
+	int ret;
+
+	if (!l || !job || !l->sealed || !l->attached || l->boot.state != GMA_SGX_BOOT_READY ||
+	    !l->info.complete || l->info.error || l->info.mismatches || l->job_error)
+		return -EACCES;
+	ret = status(l, &init);
+	if (ret || init != 1) {
+		if (!ret)
+			ret = -EPROTO;
+		goto failed;
+	}
+	started = now(l);
+	ret = gma3600_sgx_native_job_begin(l->runtime, job, &kick);
+	if (ret)
+		return ret;
+	l->issued++;
+	if ((kick != 0xac8 && kick != 0xae8) || job->sequence < 2) {
+		ret = -EPROTO;
+		goto failed;
+	}
+	ret = available(l);
+	if (ret)
+		goto failed;
+	write_raw(l, kick, 1);
+	if (l->io_error) {
+		ret = l->io_error;
+		goto failed;
+	}
+	for (i = 0; i < GMA_SGX_JOB_TIMEOUT_US / GMA_SGX_BOOT_POLL_US; i++) {
+		if (now(l) - started >= GMA_SGX_JOB_TIMEOUT_US)
+			break;
+		ret = status(l, &init);
+		if (ret || init != 1) {
+			if (!ret)
+				ret = -EPROTO;
+			goto failed;
+		}
+		ret = gma3600_sgx_native_job_poll(l->runtime, job);
+		if (ret == -EAGAIN) {
+			delay(l, GMA_SGX_BOOT_POLL_US);
+			continue;
+		}
+		if (ret)
+			goto failed;
+		if (now(l) - started >= GMA_SGX_JOB_TIMEOUT_US)
+			break;
+		ret = status(l, &init);
+		if (ret || init != 1) {
+			if (!ret)
+				ret = -EPROTO;
+			goto failed;
+		}
+		if (job->type == GMA_SGX_JOB_TA) {
+			l->ta_complete++;
+			if (job->fence_count == 2)
+				l->render_complete++;
+		} else if (job->type == GMA_SGX_JOB_TRANSFER) {
+			l->transfer_complete++;
+		} else {
+			l->cleanup_complete++;
+		}
+		return 0;
+	}
+	ret = -ETIMEDOUT;
+failed:
+	l->job_error = ret;
+	gma_sgx_boot_stop(&l->boot);
+	return ret;
+}
+
 void gma_sgx_live_result(struct gma_sgx_live *l, struct sgx545_live_boot *out)
 {
 	out->state=l->boot.state; out->sealed=l->sealed; out->init_status=l->boot.status;

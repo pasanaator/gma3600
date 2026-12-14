@@ -46,6 +46,9 @@ static PVRSRV_ERROR reset_result;
 PVRSRV_ERROR SGXReset(PVRSRV_SGXDEV_INFO *d, IMG_BOOL recovery, IMG_UINT32 flags)
 { assert(d && d->pvRegsBaseKM == (void *)(uintptr_t)0x100000000ULL && recovery && !flags && d->ui32CoreClockSpeed); return reset_result; }
 #include "native_functions.inc"
+#if SGX_CORE_REV == 10131
+static int prepare_job(void *plan) { return *(int *)plan; }
+#endif
 
 static struct gma_sgx_native_init snapshot;
 static struct gma_sgx_init_memory memory[15];
@@ -284,8 +287,56 @@ int main(void)
                 assert(gma3600_sgx_native_info_begin(runtime,&kick,command)==-EBUSY);
             }
             assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EINVAL);
+            {
+                unsigned fence[2]={0};
+                int error=-EAGAIN;
+                struct gma_sgx_job ta={.type=GMA_SGX_JOB_TA,.data={77,0xdead000,33},
+                    .fence=fence,.fence_count=2,.commit=prepare_job,.plan=&error};
+                struct gma_sgx_job clean={.type=GMA_SGX_JOB_CLEAN_RENDER,.data={99,0xdead000}};
+                assert(gma3600_sgx_native_job_begin(runtime,&ta,&kick)==-EAGAIN);
+                assert(!binding->job_active && binding->published==513 && !ta.sequence);
+                error=0;
+                assert(!gma3600_sgx_native_job_begin(runtime,&ta,&kick) && ta.sequence==514);
+                assert(dev.psKernelCCB->asCommands[1].ui32ServiceAddress==0x11d);
+                assert(!memcmp(dev.psKernelCCB->asCommands[1].ui32Data,ta.data,24));
+                assert(gma3600_sgx_native_job_poll(runtime,&ta)==-EAGAIN);
+                dev.psKernelCCBCtl->ui32ReadOffset=2;
+                assert(gma3600_sgx_native_job_poll(runtime,&ta)==-EAGAIN);
+                fence[0]=1;
+                assert(gma3600_sgx_native_job_poll(runtime,&ta)==-EAGAIN);
+                assert(gma3600_sgx_native_job_begin(runtime,&clean,&kick)==-EBUSY);
+                fence[1]=7;
+                assert(gma3600_sgx_native_job_poll(runtime,&ta)==-EPROTO);
+                fence[1]=1;
+                assert(!gma3600_sgx_native_job_poll(runtime,&ta));
+                assert(gma3600_sgx_native_job_poll(runtime,&ta)==-EINVAL);
+                dev.psSGXHostCtl->ui32CleanupStatus=1;
+                assert(gma3600_sgx_native_job_begin(runtime,&clean,&kick)==-EPROTO);
+                dev.psSGXHostCtl->ui32CleanupStatus=0;
+                assert(!gma3600_sgx_native_job_begin(runtime,&clean,&kick));
+                assert(dev.psKernelCCB->asCommands[2].ui32ServiceAddress==0x13a);
+                assert(dev.psKernelCCB->asCommands[2].ui32Data[0]==2);
+                assert(dev.psKernelCCB->asCommands[2].ui32Data[1]==ta.data[1]);
+                dev.psKernelCCBCtl->ui32ReadOffset=3;
+                assert(gma3600_sgx_native_job_poll(runtime,&clean)==-EAGAIN);
+                dev.psSGXHostCtl->ui32CleanupStatus=3;
+                assert(gma3600_sgx_native_job_poll(runtime,&clean)==-EPROTO);
+                dev.psSGXHostCtl->ui32CleanupStatus=1;
+                assert(!gma3600_sgx_native_job_poll(runtime,&clean));
+                assert(!dev.psSGXHostCtl->ui32CleanupStatus && dev.ui32CacheControl==12);
+                ta.type=GMA_SGX_JOB_TRANSFER;
+                ta.sequence=0;
+                ta.fence_count=1;
+                assert(!gma3600_sgx_native_job_begin(runtime,&ta,&kick));
+                assert(dev.psKernelCCB->asCommands[3].ui32ServiceAddress==0x103);
+                assert(!dev.psKernelCCB->asCommands[3].ui32Data[0]);
+                assert(dev.psKernelCCB->asCommands[3].ui32CacheControl==12);
+                assert(gma3600_sgx_native_job_poll(runtime,&ta)==-EAGAIN);
+                dev.psKernelCCBCtl->ui32ReadOffset=4;
+                assert(!gma3600_sgx_native_job_poll(runtime,&ta));
+            }
             dev.psKernelCCBCtl->ui32ReadOffset=256;
-            assert(native_queue_consumed(binding,513)==-EPROTO);
+            assert(native_queue_consumed(binding,516)==-EPROTO);
             binding->published=~(__u64)0;
             assert(native_queue_prepare(binding,SGXMKIF_CMD_TA,&packet)==-EOVERFLOW);
             /* Fixture-only power cycle: restore RAM offsets for ordinary test teardown. */

@@ -70,6 +70,7 @@ int gma3600_sgx_native_live_arm(void *runtime)
 	if (state.read_offset || state.write_offset || !b->dev->ui32CoreClockSpeed) return -EINVAL;
 	d = b->dev;
 	b->published = 0;
+	b->job_active = IMG_FALSE;
 	b->hardware_owned = 1; /* Never restore/free this binding after sealing. */
 	OSMemSet(d->psKernelCCB, 0, sizeof(*d->psKernelCCB));
 	OSMemSet(d->psKernelCCBCtl, 0, sizeof(*d->psKernelCCBCtl));
@@ -152,7 +153,7 @@ static int native_queue_consumed(struct gma_sgx_native_runtime_state *b, __u64 s
 
 /* Entry addresses are pinned to the validated Intel 20120717 firmware.
  * Never use a services client's command header as a service or cache mask.
- * The only production caller today is the one-shot identity query. */
+ * The one-shot identity query must precede all client traffic. */
 static int native_queue_prepare(struct gma_sgx_native_runtime_state *b, SGXMKIF_CMD_TYPE type,
 				SGXMKIF_COMMAND *packet)
 {
@@ -172,14 +173,15 @@ static int native_queue_prepare(struct gma_sgx_native_runtime_state *b, SGXMKIF_
 	}
 	if (d->aui32HostKickAddr[type] != entry)
 		return -EPROTO;
-	if ((type == SGXMKIF_CMD_GETMISCINFO) != (b->published == 0))
+	if (b->job_active || (type == SGXMKIF_CMD_GETMISCINFO) != (b->published == 0))
 		return -EBUSY;
 	if (b->published == ~(__u64)0)
 		return -EOVERFLOW;
 	ret = native_queue_consumed(b, b->published);
 	if (ret)
 		return ret;
-	if (d->ui32CacheControl & ~(SGXMKIF_CC_INVAL_BIF_PT | SGXMKIF_CC_INVAL_BIF_PD))
+	if (d->ui32CacheControl & ~(SGXMKIF_CC_INVAL_BIF_PT | SGXMKIF_CC_INVAL_BIF_PD |
+			(b->published ? SGXMKIF_CC_INVAL_DATA | SGXMKIF_CC_INVAL_BIF_SL : 0)))
 		return -EOPNOTSUPP;
 	OSMemSet(packet, 0, sizeof(*packet));
 	packet->ui32ServiceAddress = entry;
@@ -208,6 +210,93 @@ static __u32 native_queue_publish(struct gma_sgx_native_runtime_state *b, const 
 #else
 	return EUR_CR_EVENT_KICK;
 #endif
+}
+
+_Static_assert(offsetof(SGXMKIF_HOST_CTL, ui32CleanupStatus) == 8, "Intel cleanup word");
+_Static_assert(PVRSRV_CLEANUPCMD_RC == 2 && PVRSRV_CLEANUPCMD_TC == 3 &&
+	       PVRSRV_USSE_EDM_CLEANUPCMD_COMPLETE == 1, "Intel cleanup ABI");
+
+int gma3600_sgx_native_job_begin(void *runtime, struct gma_sgx_job *job, __u32 *kick)
+{
+	struct gma_sgx_native_runtime_state *b = runtime;
+	SGXMKIF_CMD_TYPE type;
+	SGXMKIF_COMMAND packet;
+	int ret;
+
+	if (!b || !job || !kick || job->sequence || !job->data[1])
+		return -EINVAL;
+	switch (job->type) {
+	case GMA_SGX_JOB_TA: type = SGXMKIF_CMD_TA; break;
+	case GMA_SGX_JOB_TRANSFER: type = SGXMKIF_CMD_TRANSFER; break;
+	case GMA_SGX_JOB_CLEAN_RENDER:
+	case GMA_SGX_JOB_CLEAN_TRANSFER: type = SGXMKIF_CMD_CLEANUP; break;
+	default: return -EINVAL;
+	}
+	ret = native_queue_prepare(b, type, &packet);
+	if (ret)
+		return ret;
+	if (type == SGXMKIF_CMD_CLEANUP) {
+		if (job->commit || job->fence_count || job->fence ||
+		    b->dev->psSGXHostCtl->ui32CleanupStatus)
+			return -EPROTO;
+		packet.ui32Data[0] = job->type == GMA_SGX_JOB_CLEAN_RENDER ?
+			PVRSRV_CLEANUPCMD_RC : PVRSRV_CLEANUPCMD_TC;
+		packet.ui32Data[1] = job->data[1];
+	} else {
+		if (!job->commit || !job->fence || !job->fence_count ||
+		    job->fence_count > (type == SGXMKIF_CMD_TA ? 2U : 1U))
+			return -EINVAL;
+		if (type == SGXMKIF_CMD_TA)
+			memcpy(packet.ui32Data, job->data, sizeof(job->data));
+		else
+			packet.ui32Data[1] = job->data[1];
+		ret = job->commit(job->plan);
+		if (ret)
+			return ret;
+	}
+	*kick = native_queue_publish(b, &packet);
+	job->sequence = b->published;
+	b->job_active = IMG_TRUE;
+	return 0;
+}
+
+int gma3600_sgx_native_job_poll(void *runtime, const struct gma_sgx_job *job)
+{
+	struct gma_sgx_native_runtime_state *b = runtime;
+	IMG_UINT32 value, i;
+	int ret;
+
+	if (!b || !job || !b->job_active || job->sequence < 2)
+		return -EINVAL;
+	ret = native_queue_consumed(b, job->sequence);
+	if (ret)
+		return ret;
+	if (job->type == GMA_SGX_JOB_CLEAN_RENDER || job->type == GMA_SGX_JOB_CLEAN_TRANSFER) {
+		value = b->dev->psSGXHostCtl->ui32CleanupStatus;
+		if (!value)
+			return -EAGAIN;
+		/* The Intel 1.7 firmware has only COMPLETE, no hybrid busy/done bits. */
+		if (value != PVRSRV_USSE_EDM_CLEANUPCMD_COMPLETE)
+			return -EPROTO;
+		b->dev->psSGXHostCtl->ui32CleanupStatus = 0;
+		b->dev->ui32CacheControl |= SGXMKIF_CC_INVAL_DATA;
+#if defined(SGX_FEATURE_SYSTEM_CACHE)
+		b->dev->ui32CacheControl |= SGXMKIF_CC_INVAL_BIF_SL;
+#endif
+	} else {
+		if (!job->fence || !job->fence_count || job->fence_count > 2)
+			return -EINVAL;
+		for (i = 0; i < job->fence_count; i++) {
+			value = job->fence[i];
+			if (!value)
+				return -EAGAIN;
+			if (value != 1)
+				return -EPROTO;
+		}
+	}
+	OSMemoryBarrier();
+	b->job_active = IMG_FALSE;
+	return 0;
 }
 
 int gma3600_sgx_native_info_begin(void *runtime, __u32 *kick, __u32 command[8])

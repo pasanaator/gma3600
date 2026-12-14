@@ -20,7 +20,10 @@ struct gma_sgx_live {
 	unsigned int sealed, attached, native_accesses;
 	int io_error;
 	__u32 reset_error, bif_status, bif_fault, event_status, event_status2;
+	__u64 issued, ta_complete, render_complete, transfer_complete, cleanup_complete;
+	int job_error;
 };
+int gma_sgx_live_execute(struct gma_sgx_live *live, struct gma_sgx_job *job);
 int gma_sgx_live_start(struct gma_sgx_live *live, const struct sgx545_init2_info32 *info,
 	const struct gma_sgx_boot_memory *memory, unsigned int count,
 	const struct gma_sgx_live_owner_ops *ops, void *owner, void *identity, void *runtime);

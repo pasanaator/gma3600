@@ -15,8 +15,27 @@ int test_in_interrupt;
 static uint32_t registers_[4096];
 static uint64_t clock_us;
 static int info_pending, info_error, info_mismatch, info_started, info_kicks, info_fault, info_bad_kick, stalled;
+static int job_pending, job_reject, job_fault, job_lost, job_timeout;
+static unsigned job_polls;
 static unsigned held, sealed, writes, reads, arms, resets, published, polls, releases, seals;
 static int fail_seal, fail_prepare, fail_arm, never_complete, fault_on_kick, gone, lose_device, bad_native, exhaust_native, wrong_base, allones, dead_reads;
+int gma3600_sgx_native_job_begin(void *runtime,struct gma_sgx_job *job,__u32 *kick)
+{
+    assert(runtime==&task && live.info.complete && sealed);
+    if(job_reject) return -EINVAL;
+    job->sequence=live.issued+2;
+    *kick=0xac8;
+    return 0;
+}
+int gma3600_sgx_native_job_poll(void *runtime,const struct gma_sgx_job *job)
+{
+    assert(runtime==&task && job->sequence==live.issued+1);
+    job_polls++;
+    if(job_lost) gone=1;
+    if(job_fault) registers_[0xc04/4]=1;
+    if(job_timeout || job_pending-- > 0) return -EAGAIN;
+    return 0;
+}
 uint64_t ktime_get_ns(void) { return clock_us*1000; }
 void usleep_range(unsigned low, unsigned high) { assert(high>=low);if(!stalled)clock_us+=low; }
 void wmb(void) { __sync_synchronize(); }
@@ -89,6 +108,7 @@ static void setup(void)
     memset(&live,0,sizeof(live));memset(registers_,0,sizeof(registers_));clock_us=1000;
     held=sealed=writes=reads=arms=resets=published=polls=releases=seals=0;
     info_pending=info_error=info_started=info_kicks=info_fault=info_bad_kick=stalled=0;info_mismatch=-1;
+    job_polls=job_pending=job_reject=job_fault=job_lost=job_timeout=0;
     registers_[0x1c/4]=0x1150000;registers_[0x20/4]=0x1000d;
     fail_seal=fail_prepare=fail_arm=never_complete=fault_on_kick=gone=lose_device=bad_native=exhaust_native=wrong_base=allones=dead_reads=0;
 }
@@ -129,6 +149,30 @@ int main(void)
         assert(gma_sgx_live_info(&live)==-EPROTO && live.info.complete && live.info.mismatches==(1U<<i) && held && !releases);
     }
     setup();assert(!start());gone=1;before=writes+reads;assert(gma_sgx_live_info(&live)==-ENODEV && before==writes+reads && held && !releases);
+    {
+        struct gma_sgx_job job={.type=GMA_SGX_JOB_TA,.fence_count=2};
+        setup();assert(!start());
+        assert(gma_sgx_live_execute(&live,&job)==-EACCES && !live.issued);
+        assert(!gma_sgx_live_info(&live));
+        job_reject=1;
+        assert(gma_sgx_live_execute(&live,&job)==-EINVAL && !live.job_error && !live.issued);
+        job_reject=0;job_pending=3;
+        assert(!gma_sgx_live_execute(&live,&job) && job_polls==4 && live.render_complete==1);
+        job.fence_count=1;
+        assert(!gma_sgx_live_execute(&live,&job) && live.ta_complete==2 && live.render_complete==1);
+        job.type=GMA_SGX_JOB_TRANSFER;
+        assert(!gma_sgx_live_execute(&live,&job) && live.transfer_complete==1);
+        job.type=GMA_SGX_JOB_CLEAN_RENDER;
+        assert(!gma_sgx_live_execute(&live,&job) && live.cleanup_complete==1 && live.issued==4);
+        for(unsigned mode=0;mode<4;mode++){
+            setup();assert(!start() && !gma_sgx_live_info(&live));
+            job_fault=mode==0;job_lost=mode==1;job_timeout=mode>=2;stalled=mode==3;
+            assert(gma_sgx_live_execute(&live,&job)==(job_fault?-EIO:job_lost?-ENODEV:-ETIMEDOUT));
+            assert(held && sealed && !releases && live.issued==1 && !live.cleanup_complete);
+            assert(live.job_error && live.boot.state==GMA_SGX_BOOT_QUARANTINED);
+            assert(gma_sgx_live_execute(&live,&job)==-EACCES && live.issued==1);
+        }
+    }
     puts("SGX live provider tests passed: opt-in bridge boundary, seal-before-MMIO, thread/base/reset gate, status/fault/timeout, disconnect retention and lost-device containment (simulated hardware)");
     return 0;
 }
