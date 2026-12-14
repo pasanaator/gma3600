@@ -228,6 +228,14 @@ Valid requests return `-EOPNOTSUPP` without modifying mapped memory.
 Publishing to the live queue, verifying completion, and retiring referenced
 objects after firmware cleanup are still required.
 
+The fixed firmware identity query uses a serialized 256-slot kernel command
+ring. The host tracks a 64-bit publication sequence across wraps and checks
+the firmware read index against the write index and event kicker. Consumption
+only establishes that firmware has taken the packet. It cannot authorize
+freeing a render buffer. The native source tests exercise TA, transfer and
+cleanup packet bookkeeping in RAM. The identity query is still the only
+live caller.
+
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop
 OpenGL version it requires. The historical Intel i386 userspace exposes GLES2.

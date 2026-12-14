@@ -69,6 +69,7 @@ int gma3600_sgx_native_live_arm(void *runtime)
 	if (ret) return ret;
 	if (state.read_offset || state.write_offset || !b->dev->ui32CoreClockSpeed) return -EINVAL;
 	d = b->dev;
+	b->published = 0;
 	b->hardware_owned = 1; /* Never restore/free this binding after sealing. */
 	OSMemSet(d->psKernelCCB, 0, sizeof(*d->psKernelCCB));
 	OSMemSet(d->psKernelCCBCtl, 0, sizeof(*d->psKernelCCBCtl));
@@ -122,44 +123,114 @@ _Static_assert(sizeof(SGX_MISCINFO_STRUCT_SIZES) == 52 && sizeof(SGXMKIF_COMMAND
 _Static_assert(offsetof(SGXMKIF_COMMAND, ui32Data[1]) == 12 && SGXMKIF_CMD_GETMISCINFO == 6, "fixed request encoding");
 _Static_assert(EUR_CR_EVENT_KICK == 0xac8 && EUR_CR_EVENT_KICK2 == 0xae8, "fixed queue kick offsets");
 
+_Static_assert(SGXMKIF_CMD_TA == 0 && SGXMKIF_CMD_TRANSFER == 1 && SGXMKIF_CMD_CLEANUP == 5,
+	       "Intel firmware entry indices");
+_Static_assert(sizeof(PVRSRV_SGX_KERNEL_CCB) == 256 * sizeof(SGXMKIF_COMMAND), "256 slot CCB");
+
+/* One serialized producer. Only the low eight bits are shared with the
+ * firmware. The full sequence keeps a stale poll from matching a reused slot.
+ * Callers must also track the actual job fence: consumption alone does not
+ * mean that the GPU has finished accessing a command's referenced pages. */
+static int native_queue_consumed(struct gma_sgx_native_runtime_state *b, __u64 sequence)
+{
+	PVRSRV_SGXDEV_INFO *d = b->dev;
+	IMG_UINT32 read, write, kicker, next = sequence & 255U;
+
+	if (!b->hardware_owned || b->published != sequence)
+		return -EINVAL;
+	OSMemoryBarrier();
+	read = d->psKernelCCBCtl->ui32ReadOffset;
+	write = d->psKernelCCBCtl->ui32WriteOffset;
+	kicker = *d->pui32KernelCCBEventKicker;
+	OSMemoryBarrier();
+	if (write != next || kicker != next)
+		return -EPROTO;
+	if (read == next)
+		return 0;
+	return sequence && read == ((next - 1) & 255U) ? -EAGAIN : -EPROTO;
+}
+
+/* Entry addresses are pinned to the validated Intel 20120717 firmware.
+ * Never use a services client's command header as a service or cache mask.
+ * The only production caller today is the one-shot identity query. */
+static int native_queue_prepare(struct gma_sgx_native_runtime_state *b, SGXMKIF_CMD_TYPE type,
+				SGXMKIF_COMMAND *packet)
+{
+	PVRSRV_SGXDEV_INFO *d = b->dev;
+	IMG_UINT32 entry;
+	int ret;
+
+	if (!b->hardware_owned || !d->pvRegsBaseKM ||
+	    d->psSGXHostCtl->ui32InitStatus != PVRSRV_USSE_EDM_INIT_COMPLETE)
+		return -EINVAL;
+	switch (type) {
+	case SGXMKIF_CMD_TA: entry = 0x11d; break;
+	case SGXMKIF_CMD_TRANSFER: entry = 0x103; break;
+	case SGXMKIF_CMD_CLEANUP: entry = 0x13a; break;
+	case SGXMKIF_CMD_GETMISCINFO: entry = 0x173; break;
+	default: return -EOPNOTSUPP;
+	}
+	if (d->aui32HostKickAddr[type] != entry)
+		return -EPROTO;
+	if ((type == SGXMKIF_CMD_GETMISCINFO) != (b->published == 0))
+		return -EBUSY;
+	if (b->published == ~(__u64)0)
+		return -EOVERFLOW;
+	ret = native_queue_consumed(b, b->published);
+	if (ret)
+		return ret;
+	if (d->ui32CacheControl & ~(SGXMKIF_CC_INVAL_BIF_PT | SGXMKIF_CC_INVAL_BIF_PD))
+		return -EOPNOTSUPP;
+	OSMemSet(packet, 0, sizeof(*packet));
+	packet->ui32ServiceAddress = entry;
+	packet->ui32CacheControl = d->ui32CacheControl;
+	return 0;
+}
+
+/* The caller holds both bridge locks continuously from prepare through
+ * publication. All fallible validation precedes this commit point. */
+static __u32 native_queue_publish(struct gma_sgx_native_runtime_state *b, const SGXMKIF_COMMAND *packet)
+{
+	PVRSRV_SGXDEV_INFO *d = b->dev;
+	IMG_UINT32 slot = b->published & 255U, next = (slot + 1U) & 255U;
+
+	memcpy(&d->psKernelCCB->asCommands[slot], packet, sizeof(*packet));
+	d->ui32CacheControl = 0;
+	d->psSGXHostCtl->ui32InterruptClearFlags |=
+		PVRSRV_USSE_EDM_INTERRUPT_IDLE | PVRSRV_USSE_EDM_INTERRUPT_ACTIVE_POWER;
+	OSMemoryBarrier();
+	d->psKernelCCBCtl->ui32WriteOffset = next;
+	*d->pui32KernelCCBEventKicker = next;
+	OSMemoryBarrier();
+	b->published++;
+#if defined(FIX_HW_BRN_26620) && defined(SGX_FEATURE_SYSTEM_CACHE) && !defined(SGX_BYPASS_SYSTEM_CACHE)
+	return EUR_CR_EVENT_KICK2;
+#else
+	return EUR_CR_EVENT_KICK;
+#endif
+}
+
 int gma3600_sgx_native_info_begin(void *runtime, __u32 *kick, __u32 command[8])
 {
 	struct gma_sgx_native_runtime_state *b = runtime;
-	PVRSRV_SGXDEV_INFO *d;
 	PVRSRV_KERNEL_MEM_INFO *mem;
 	PVRSRV_SGX_MISCINFO_INFO *misc;
-	SGXMKIF_COMMAND request = {0};
+	SGXMKIF_COMMAND request;
+	int ret;
+
 	if (!b || !b->hardware_owned || !kick || !command) return -EINVAL;
-	d = b->dev; mem = d->psKernelSGXMiscMemInfo;
-	if (!d->pvRegsBaseKM || !mem || !mem->pvLinAddrKM || mem->uAllocSize < sizeof(*misc) ||
-	    !mem->sDevVAddr.uiAddr || d->aui32HostKickAddr[SGXMKIF_CMD_GETMISCINFO] != 0x173 ||
-	    d->psSGXHostCtl->ui32InitStatus != PVRSRV_USSE_EDM_INIT_COMPLETE) return -EINVAL;
-	OSMemoryBarrier();
-	/* One fresh command after boot, never a general queue or a retry. */
-	if (d->psKernelCCBCtl->ui32ReadOffset || d->psKernelCCBCtl->ui32WriteOffset ||
-	    *d->pui32KernelCCBEventKicker) return -EBUSY;
-	/* Only the directory/table invalidates used by the existing pinned heaps.
-	 * Other cache requests require scheduler/errata paths outside this trial. */
-	if (d->ui32CacheControl & ~(SGXMKIF_CC_INVAL_BIF_PT | SGXMKIF_CC_INVAL_BIF_PD)) return -EOPNOTSUPP;
+	mem = b->dev->psKernelSGXMiscMemInfo;
+	if (!mem || !mem->pvLinAddrKM || mem->uAllocSize < sizeof(*misc) || !mem->sDevVAddr.uiAddr)
+		return -EINVAL;
+	ret = native_queue_prepare(b, SGXMKIF_CMD_GETMISCINFO, &request);
+	if (ret)
+		return ret;
 	misc = mem->pvLinAddrKM;
 	OSMemSet(misc, 0, sizeof(*misc));
 	misc->ui32MiscInfoFlags = PVRSRV_USSE_MISCINFO_GET_STRUCT_SIZES;
-	request.ui32ServiceAddress = d->aui32HostKickAddr[SGXMKIF_CMD_GETMISCINFO];
-	request.ui32CacheControl = d->ui32CacheControl;
 	request.ui32Data[1] = mem->sDevVAddr.uiAddr;
-	OSMemCopy(&d->psKernelCCB->asCommands[0], &request, sizeof(request));
 	OSMemCopy(command, &request, sizeof(request));
-	d->ui32CacheControl = 0;
-	d->psSGXHostCtl->ui32InterruptClearFlags |= PVRSRV_USSE_EDM_INTERRUPT_IDLE | PVRSRV_USSE_EDM_INTERRUPT_ACTIVE_POWER;
-	OSMemoryBarrier(); /* Publish the fully initialized packet before its index. */
-	d->psKernelCCBCtl->ui32WriteOffset = 1;
-	*d->pui32KernelCCBEventKicker = 1;
-	OSMemoryBarrier();
-#if defined(FIX_HW_BRN_26620) && defined(SGX_FEATURE_SYSTEM_CACHE) && !defined(SGX_BYPASS_SYSTEM_CACHE)
-	*kick = EUR_CR_EVENT_KICK2;
-#else
-	*kick = EUR_CR_EVENT_KICK;
-#endif
+	*kick = native_queue_publish(b, &request);
 	return 0;
 }
 int gma3600_sgx_native_info_sample(void *runtime, struct gma_sgx_info_sample *out)
@@ -168,7 +239,7 @@ int gma3600_sgx_native_info_sample(void *runtime, struct gma_sgx_info_sample *ou
 	PVRSRV_SGXDEV_INFO *d;
 	volatile IMG_UINT32 *words;
 	unsigned int i;
-	if (!b || !b->hardware_owned || !out) return -EINVAL;
+	if (!b || !b->hardware_owned || b->published != 1 || !out) return -EINVAL;
 	d = b->dev;
 	words = d->psKernelSGXMiscMemInfo->pvLinAddrKM;
 	OSMemoryBarrier();

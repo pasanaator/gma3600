@@ -17,6 +17,7 @@ struct gma_sgx_native_runtime_state {
 	PVRSRV_SGX_CCB_INFO *ccb;
 	struct sgx545_native_cycle result;
 	IMG_UINT32 kicker;
+	__u64 published;
 	IMG_BOOL hardware_owned;
 };
 

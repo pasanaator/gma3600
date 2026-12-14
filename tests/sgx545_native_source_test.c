@@ -192,6 +192,9 @@ int main(void)
         void *runtime=NULL;
         struct sgx545_native_cycle result={0};
         struct gma_sgx_live_roots roots;
+        snapshot.info.aui32HostKickAddr[0] = 0x11d;
+        snapshot.info.aui32HostKickAddr[1] = 0x103;
+        snapshot.info.aui32HostKickAddr[5] = 0x13a;
         snapshot.info.aui32HostKickAddr[6] = 0x173;
         assert(!gma3600_sgx_native_begin(&node,&snapshot,&runtime,&result));
 #if SGX_CORE_REV == 10131
@@ -216,6 +219,11 @@ int main(void)
             __u32 kick=0, command[8]={0};
             struct gma_sgx_info_sample sample;
             unsigned *raw=memory[5].linear;
+            struct gma_sgx_native_runtime_state *binding = runtime;
+            SGXMKIF_COMMAND packet;
+            assert(native_queue_prepare(binding,SGXMKIF_CMD_TA,&packet)==-EBUSY);
+            assert(native_queue_prepare(binding,SGXMKIF_CMD_MAX,&packet)==-EOPNOTSUPP);
+            assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EINVAL);
             dev.ui32CacheControl=8;
             assert(gma3600_sgx_native_info_begin(runtime,&kick,command)==-EOPNOTSUPP);
             assert(!raw[0] && !dev.psKernelCCBCtl->ui32WriteOffset);
@@ -231,6 +239,9 @@ int main(void)
             assert(!memcmp(command,&dev.psKernelCCB->asCommands[0],32));
             assert(raw[0]==2 && !dev.psKernelCCBCtl->ui32ReadOffset && dev.psKernelCCBCtl->ui32WriteOffset==1);
             assert(*dev.pui32KernelCCBEventKicker==1 && !dev.ui32CacheControl);
+            assert(native_queue_prepare(binding,SGXMKIF_CMD_TRANSFER,&packet)==-EAGAIN);
+            assert(native_queue_consumed(binding,0)==-EINVAL);
+            assert(native_queue_consumed(binding,1)==-EAGAIN);
             assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EAGAIN);
             raw[0]=3;
             assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EAGAIN); /* READY before consumption */
@@ -245,6 +256,38 @@ int main(void)
             assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EPROTO);
             dev.psKernelCCBCtl->ui32WriteOffset=1;*dev.pui32KernelCCBEventKicker=2;
             assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EPROTO);
+            assert(native_queue_prepare(binding,SGXMKIF_CMD_TA,&packet)==-EPROTO);
+            *dev.pui32KernelCCBEventKicker=1;
+            dev.aui32HostKickAddr[0]++;
+            assert(native_queue_prepare(binding,SGXMKIF_CMD_TA,&packet)==-EPROTO);
+            dev.aui32HostKickAddr[0]--;
+            /* RAM only. Exercise two wraps with the real DDK CCB and
+             * simulate consumption separately from publication. */
+            for (unsigned n=1; n<=512; n++) {
+                unsigned slot = n & 255U, next = (n+1) & 255U;
+                SGXMKIF_CMD_TYPE type = n%3 == 0 ? SGXMKIF_CMD_CLEANUP :
+                    n%3 == 1 ? SGXMKIF_CMD_TA : SGXMKIF_CMD_TRANSFER;
+                dev.ui32CacheControl = n & 3;
+                assert(!native_queue_prepare(binding,type,&packet));
+                assert(packet.ui32ServiceAddress==snapshot.info.aui32HostKickAddr[type]);
+                assert(packet.ui32CacheControl==(n&3) && !packet.ui32Data[1]);
+                packet.ui32Data[1] = n;
+                assert(native_queue_publish(binding,&packet)==kick);
+                assert(!memcmp(&dev.psKernelCCB->asCommands[slot],&packet,sizeof(packet)));
+                assert(dev.psKernelCCBCtl->ui32WriteOffset==next && *dev.pui32KernelCCBEventKicker==next);
+                assert(!dev.ui32CacheControl && binding->published==n+1);
+                assert(native_queue_prepare(binding,type,&packet)==-EAGAIN);
+                assert(native_queue_consumed(binding,n+1)==-EAGAIN);
+                dev.psKernelCCBCtl->ui32ReadOffset=next;
+                assert(!native_queue_consumed(binding,n+1));
+                if (n>=256) assert(native_queue_consumed(binding,n+1-256)==-EINVAL);
+                assert(gma3600_sgx_native_info_begin(runtime,&kick,command)==-EBUSY);
+            }
+            assert(gma3600_sgx_native_info_sample(runtime,&sample)==-EINVAL);
+            dev.psKernelCCBCtl->ui32ReadOffset=256;
+            assert(native_queue_consumed(binding,513)==-EPROTO);
+            binding->published=~(__u64)0;
+            assert(native_queue_prepare(binding,SGXMKIF_CMD_TA,&packet)==-EOVERFLOW);
             /* Fixture-only power cycle: restore RAM offsets for ordinary test teardown. */
             dev.psKernelCCBCtl->ui32ReadOffset=dev.psKernelCCBCtl->ui32WriteOffset=0;
             *dev.pui32KernelCCBEventKicker=0;
