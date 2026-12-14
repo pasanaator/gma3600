@@ -366,8 +366,12 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 			return -EACCES;
 		if (!s->device || in[1] != s->device)
 			return -ENOENT;
-		if (!sgx545_device_flags_valid(s->context ? in[3] & ~SGX545_BUFFER_SINGLE : in[3]))
+		if (!sgx545_device_flags_valid(s->context ?
+		    (in[3] & ~SGX545_BUFFER_SINGLE) | SGX545_DEVICE_NO_SYNC : in[3]))
 			return -EOPNOTSUPP;
+		if (!(in[3] & SGX545_DEVICE_NO_SYNC) &&
+		    (!r->param_out || r->param_out > (1ULL << 32) - sizeof(out.device)))
+			return -EFAULT;
 		if (!in[4] || in[4] > SGX545_BUFFER_MAX_BYTES ||
 		    (in[5] && (in[5] > SGX545_BUFFER_MAX_BYTES || (in[5] & (in[5] - 1)))))
 			return -EINVAL;
@@ -378,6 +382,11 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		if (ret < 0)
 			return ret;
 		out.device.error = ret;
+		/* Point into the caller's own i386 reply. The client maps the
+		 * counter page separately using sync.mapping. */
+		if (!ret && out.device.sync.handle)
+			out.device.mem.sync_info = (__u32)r->param_out +
+				__builtin_offsetof(struct sgx545_alloc_device_out, sync);
 		created = !ret;
 		break;
 	case SGX545_CMD_FREE_DEVICE:

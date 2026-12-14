@@ -153,6 +153,27 @@ _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_ALLOCDEVICEMEM, uAlignment) =
 _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_ALLOCDEVICEMEM, psKernelMemInfo) == __builtin_offsetof(struct sgx545_alloc_device_out, kernel_mem), "device token offset");
 _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_ALLOCDEVICEMEM, sClientMemInfo) == __builtin_offsetof(struct sgx545_alloc_device_out, mem), "device client offset");
 _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_ALLOCDEVICEMEM, sClientSyncInfo) == __builtin_offsetof(struct sgx545_alloc_device_out, sync), "device sync offset");
+_Static_assert(sizeof(PVRSRV_CLIENT_SYNC_INFO) == sizeof(struct sgx545_sync_info32), "sync reply");
+#define SYNC_FIELD(ddk, wire) _Static_assert(__builtin_offsetof(PVRSRV_CLIENT_SYNC_INFO, ddk) == \
+    __builtin_offsetof(struct sgx545_sync_info32, wire), "sync field " #ddk)
+SYNC_FIELD(psSyncData, linear);
+SYNC_FIELD(sWriteOpsCompleteDevVAddr, write_complete_address);
+SYNC_FIELD(sReadOpsCompleteDevVAddr, read_complete_address);
+SYNC_FIELD(hMappingInfo, mapping);
+SYNC_FIELD(hKernelSyncInfo, handle);
+#undef SYNC_FIELD
+#define COUNTER_FIELD(ddk, wire) _Static_assert(__builtin_offsetof(PVRSRV_SYNC_DATA, ddk) == \
+    __builtin_offsetof(struct sgx545_sync_data32, wire), "counter " #ddk)
+COUNTER_FIELD(ui32WriteOpsPending, write_pending);
+COUNTER_FIELD(ui32WriteOpsComplete, write_complete);
+COUNTER_FIELD(ui32ReadOpsPending, read_pending);
+COUNTER_FIELD(ui32ReadOpsComplete, read_complete);
+#ifdef SGX545_ORIGINAL_INTEL
+_Static_assert(sizeof(PVRSRV_SYNC_DATA) == sizeof(struct sgx545_sync_data32), "Intel counters");
+COUNTER_FIELD(ui32LastOpDumpVal, last_dump);
+COUNTER_FIELD(ui32LastReadOpDumpVal, last_read_dump);
+#endif
+#undef COUNTER_FIELD
 
 /* Intel's verified 20120717 release enables HWPERF and recovery. */
 _Static_assert(sizeof(PVRSRV_BRIDGE_IN_SGXDEVINITPART2) == 2068, "Intel i386 initializer request");

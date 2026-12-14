@@ -74,6 +74,7 @@ typedef struct { void *hResManContext; BM_HEAP heap; BM_CONTEXT memory; } PVRSRV
 #define HEAP_ID(device, heap) (((device) << 24) | (heap))
 #define PVRSRV_DEVICE_TYPE_SGX 7U
 #define SGX_KERNEL_DATA_HEAP_ID 3U
+#define SGX_SYNCINFO_HEAP_ID 8U
 #define wmb() ((void)0)
 static IMG_DEV_PHYADDR client_pd(void *mmu)
 {
@@ -82,6 +83,8 @@ static IMG_DEV_PHYADDR client_pd(void *mmu)
 }
 static PVRSRV_DEVICE_NODE client_node = {client_pd};
 static BM_HEAP data_heap = {&fake_heap};
+static BM_HEAP sync_heap = {&fake_heap2};
+static int fail_sync_backing;
 static unsigned contexts;
 static int fail_context;
 static int PVRSRVResManConnect(void *client, void **resources)
@@ -105,12 +108,14 @@ static int PVRSRVCreateDeviceMemContextKM(void *device, PVRSRV_PER_PROCESS_DATA 
     client->memory = (BM_CONTEXT){client, &client_node};
     *context = &client->memory;
     *created = 1;
-    *count = 3;
+    *count = 4;
     heaps[0] = (PVRSRV_HEAP_INFO){1, &client->heap, {0x4000000}, 0x2000000,
         (SGX545_HEAP_FLAGS & ~SGX545_BUFFER_MULTI) | SGX545_BUFFER_SINGLE, 0};
     heaps[1] = (PVRSRV_HEAP_INFO){0x07000003, &data_heap, {0xf4000000}, 0x1000000, SGX545_HEAP_FLAGS, 0};
     shared[1] = 1;
     heaps[2] = (PVRSRV_HEAP_INFO){3, NULL, {0xd2000000}, 0, SGX545_HEAP_FLAGS, 0};
+    heaps[3] = (PVRSRV_HEAP_INFO){0x07000008, &sync_heap, {0xf5000000}, 0x100000, SGX545_HEAP_FLAGS, 0};
+    shared[3] = 1;
     return 0;
 }
 struct page { uint64_t physical; };
@@ -174,6 +179,8 @@ static int gma3600_sgx_bm_allocate(void *heap, const __u32 *physical, __u32 coun
     struct mock_bm_owner *o;
     int ret;
     assert(!*owner && linear && bytes && use_native_bm);
+    if (native_heap == &sync_heap && fail_sync_backing)
+        return -ENOMEM;
     ret = gma3600_sgx_mmu_bind_flags(native_heap->pMMUHeap, physical, count, alignment, flags & SGX545_DEVICE_MMU_FLAGS, binding);
     if (ret) return ret;
     o = calloc(1, sizeof(*o)); assert(o); o->binding = binding; *owner = o; bm_live++; return 0;
@@ -504,9 +511,15 @@ static int client_copy_in(void *ctx, void *dst, __u64 src, u32 bytes)
     memcpy(dst, (void *)(uintptr_t)src, bytes);
     return 0;
 }
+static struct sgx545_alloc_device_out sync_reply;
 static int client_copy_out(void *ctx, __u64 dst, const void *src, u32 bytes)
 {
-    if (!dst) return -EFAULT;
+    if (!dst || dst == 0x6000) return -EFAULT;
+    if (dst == 0x7000) {
+        assert(bytes == sizeof(sync_reply));
+        memcpy(&sync_reply, src, bytes);
+        return 0;
+    }
     memcpy((void *)(uintptr_t)dst, src, bytes);
     return 0;
 }
@@ -570,6 +583,38 @@ static void client_hw_images(struct gma_sgx_file *f, struct gma_sgx_file *other)
     release[3] = transfer.handle;
     assert(!client_request(f, 110, release, 16, reply, 4) && !bm_live);
 }
+static void client_sync_lifetime(struct gma_sgx_file *f, struct gma_sgx_file *other, u32 heap)
+{
+    u32 in[] = {0, f->session.device, heap, SGX545_DEVICE_ACCESS, 16384, 4096};
+    u32 reply[2], size;
+    void *linear;
+    struct gma_sgx_device_allocation *sync;
+
+    assert(client_request(f, 6, in, 24, (void *)0xfffffff0, 76) == -EFAULT && !bm_live);
+    fail_sync_backing = 1;
+    assert(client_request(f, 6, in, 24, (void *)0x7000, 76) == -ENOMEM);
+    assert(!bm_live && !f->device_allocations && !f->bridge->stats.device_allocations);
+    fail_sync_backing = 0;
+    assert(client_request(f, 6, in, 24, (void *)0x6000, 76) == -EFAULT && !bm_live);
+    assert(!client_request(f, 6, in, 24, (void *)0x7000, 76) && bm_live == 2);
+    sync = f->device_allocations->sync;
+    assert(sync && sync->native_heap == &sync_heap && !sync->next && !f->device_allocations->next);
+    assert(sync->binding.memory_flags == (SGX545_DEVICE_ACCESS | SGX545_DEVICE_COHERENT));
+    assert(!sync_reply.error && sync_reply.mem.sync_info == 0x7038 && !sync_reply.sync.linear);
+    assert(!(sync_reply.mem.flags & SGX545_DEVICE_NO_SYNC));
+    assert(sync_reply.sync.write_complete_address == sync->binding.address + 4);
+    assert(sync_reply.sync.read_complete_address == sync->binding.address + 12);
+    assert(sync_reply.sync.mapping == sync->token && sync_reply.sync.handle == sync->token);
+    assert(sync->token != sync_reply.kernel_mem);
+    assert(!gma_sgx_buffer_describe(f->bridge->buffers, f, sync->token, &linear, &size) && size == 24);
+    assert(gma_sgx_buffer_describe(f->bridge->buffers, other, sync->token, &linear, &size) == -ENOENT);
+    assert(backend_free_shared(f, sync->token) == -EINVAL);
+    in[2] = sync->token;
+    assert(client_request(f, 7, in, 12, reply, 8) == -ENOENT && bm_live == 2);
+    in[2] = sync_reply.kernel_mem;
+    assert(!client_request(f, 7, in, 12, reply, 8) && !bm_live);
+    assert(gma_sgx_buffer_describe(f->bridge->buffers, f, sync_reply.sync.mapping, &linear, &size) == -ENOENT);
+}
 static void client_context_lifetime(void)
 {
     struct device dev = {0};
@@ -604,21 +649,22 @@ static void client_context_lifetime(void)
     assert(!contexts && !b->client_contexts && !b->stats.heap_handles);
     assert(client_request(f, 3, in, 8, NULL, 780) == -EFAULT && !contexts);
     assert(!client_request(f, 3, in, 8, &first, 780) && !first.error);
-    assert(first.context && first.count == 3 && !first.heaps[2].handle && !first.heaps[3].id);
-    assert(f->session.context_refs == 1 && contexts == 1 && b->stats.heap_handles == 2);
+    assert(first.context && first.count == 4 && !first.heaps[2].handle && !first.heaps[4].id);
+    assert(f->session.context_refs == 1 && contexts == 1 && b->stats.heap_handles == 3);
     assert(client_request(f, 3, in, 8, NULL, 780) == -EFAULT && f->session.context_refs == 1);
     assert(!client_request(f, 3, in, 8, &again, 780) && !memcmp(&first, &again, 780));
     assert(f->session.context_refs == 2 && contexts == 1);
     assert(client_request(f, 67, in, 4, reply, 8) == -EBUSY);
     assert(backend_init_connect(other) == PVRSRV_ERROR_SRV_CONNECT_FAILED);
     in[2] = first.context;
-    assert(!client_request(f, 5, in, 12, &heaps, 776) && heaps.count == 3);
+    assert(!client_request(f, 5, in, 12, &heaps, 776) && heaps.count == 4);
     assert(!memcmp(first.heaps, heaps.heaps, sizeof(heaps.heaps)));
     assert(!client_request(f, 4, in, 12, reply, 4) && f->session.context_refs == 1);
     in[1] = other->session.device;
     assert(!client_request(other, 3, in, 8, &again, 780) && contexts == 2);
     assert(again.context != first.context && again.heaps[0].handle != first.heaps[0].handle);
     client_hw_images(f, other);
+    client_sync_lifetime(f, other, first.heaps[0].handle);
     assert(client_request(other, 5, in, 12, &heaps, 776) == -ENOENT);
     assert(client_request(other, 4, in, 12, reply, 8) == -ENOENT);
     in[2] = first.heaps[0].handle;
@@ -642,10 +688,11 @@ static void client_context_lifetime(void)
     assert(!client_request(f, 3, in, 8, &again, 780) && again.context != first.context);
     assert(client_request(f, 4, in, 12, reply, 8) == -ENOENT);
     in[2] = again.heaps[0].handle;
-    assert(!client_request(f, 6, in, 24, &allocation, 76) && bm_live == 1);
+    in[3] &= ~SGX545_DEVICE_NO_SYNC;
+    assert(!client_request(f, 6, in, 24, (void *)0x7000, 76) && bm_live == 2);
     u32 registration[] = {0, f->session.device, 0x4000, 68, 64, again.context};
     struct sgx545_hw_context_out handle;
-    assert(!client_request(f, 103, registration, 24, &handle, 12) && bm_live == 2);
+    assert(!client_request(f, 103, registration, 24, &handle, 12) && bm_live == 3);
     assert(!bridge_release(NULL, &file) && !bm_live && contexts == 1);
     stop(&dev);
     assert(!contexts && !b->client_contexts && !b->stats.heap_handles);

@@ -107,6 +107,7 @@ struct gma_sgx_device_allocation {
 	void *bm;
 	u32 token, flags, alignment;
 	u32 registration;
+	struct gma_sgx_device_allocation *sync;
 };
 struct device_visit_context {
 	struct gma_sgx_device_allocation *allocation;
@@ -527,12 +528,19 @@ static int backend_free_device(void *context, u32 token)
 	int ret;
 
 	if (!*slot) return -ENOENT;
+	if ((*slot)->sync) {
+		ret = device_free_owned(f->bridge, f, &(*slot)->sync);
+		if (ret) {
+			f->info_dirty = true;
+			return ret;
+		}
+	}
 	ret = device_free_owned(f->bridge, f, slot);
 	if (ret) f->info_dirty = true;
 	return ret;
 }
 
-static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 bytes,
+static int alloc_device_backing(void *context, u32 heap_token, u32 flags, u32 bytes,
 	u32 alignment, struct sgx545_alloc_device_out *out)
 {
 	struct gma_sgx_file *f = context;
@@ -613,6 +621,56 @@ static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 by
 fail:
 	kfree(allocation);
 	return ret;
+}
+
+static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 bytes,
+	u32 alignment, struct sgx545_alloc_device_out *out)
+{
+	struct gma_sgx_file *f = context;
+	struct gma_sgx_device_allocation *parent, *sync;
+	struct sgx545_alloc_device_out counters;
+	u32 i, base;
+	int ret;
+
+	if (flags & SGX545_DEVICE_NO_SYNC)
+		return alloc_device_backing(f, heap_token, flags, bytes, alignment, out);
+	if (!f->memory_context)
+		return -EOPNOTSUPP;
+	for (i = 0; i < f->client_heap_count; i++)
+		if (f->init_info.heaps[i].id == HEAP_ID(PVRSRV_DEVICE_TYPE_SGX, SGX_SYNCINFO_HEAP_ID))
+			break;
+	if (i == f->client_heap_count)
+		return -ENOENT;
+	/* BM wraps each backing independently. Pair them here so the native
+	 * allocator never constructs a hybrid-format sync object. */
+	ret = alloc_device_backing(f, heap_token, flags | SGX545_DEVICE_NO_SYNC,
+				   bytes, alignment, out);
+	if (ret)
+		return ret;
+	parent = f->device_allocations;
+	ret = alloc_device_backing(f, f->init_info.heaps[i].handle,
+			SGX545_DEVICE_ACCESS | SGX545_DEVICE_COHERENT |
+			SGX545_DEVICE_NO_SYNC | SGX545_DEVICE_ZERO,
+			sizeof(struct sgx545_sync_data32), 4096, &counters);
+	if (ret) {
+		if (backend_free_device(f, out->kernel_mem))
+			return -EIO;
+		memset(out, 0, sizeof(*out));
+		return ret;
+	}
+	/* Keep the mapping file-owned but remove its independent free handle. */
+	sync = f->device_allocations;
+	f->device_allocations = sync->next;
+	sync->next = NULL;
+	parent->sync = sync;
+	parent->flags &= ~SGX545_DEVICE_NO_SYNC;
+	out->mem.flags = parent->flags;
+	base = sync->binding.address;
+	out->sync.write_complete_address = base + offsetof(struct sgx545_sync_data32, write_complete);
+	out->sync.read_complete_address = base + offsetof(struct sgx545_sync_data32, read_complete);
+	out->sync.mapping = counters.mem.mapping;
+	out->sync.handle = sync->token;
+	return 0;
 }
 
 static int backend_unregister_hw(void *ctx, u32 registration, u32 token)
@@ -1317,9 +1375,11 @@ static int backend_alloc_shared(void *ctx, u32 flags, u32 bytes, struct sgx545_a
 static int backend_free_shared(void *ctx, u32 token)
 {
 	struct gma_sgx_file *f = ctx;
+	struct gma_sgx_device_allocation *a;
 
-	if (*device_slot(f, token))
-		return -EINVAL; /* A CPU-only free must never strand native PTEs. */
+	for (a = f->device_allocations; a; a = a->next)
+		if (a->token == token || (a->sync && a->sync->token == token))
+			return -EINVAL; /* A CPU-only free must never strand native PTEs. */
 	return gma_sgx_buffer_free(f->bridge->buffers, f, token);
 }
 static int backend_map_info(void *ctx, u32 token, struct sgx545_map_info_out *out)

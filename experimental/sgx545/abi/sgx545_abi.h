@@ -166,10 +166,18 @@ struct sgx545_alloc_shared_out {
 	__u32 error, kernel_mem;
 	struct sgx545_client_mem32 mem;
 };
+/* Intel 1.7 has one reader counter. Do not overlay hybrid PVRSRV_SYNC_DATA. */
+struct sgx545_sync_data32 {
+	__u32 write_pending, write_complete, read_pending, read_complete;
+	__u32 last_dump, last_read_dump;
+};
+struct sgx545_sync_info32 {
+	__u32 linear, write_complete_address, read_complete_address, mapping, handle;
+};
 struct sgx545_alloc_device_out {
 	__u32 error, kernel_mem;
 	struct sgx545_client_mem32 mem;
-	__u32 sync[5]; /* NO_SYNCOBJ: all fields remain zero. */
+	struct sgx545_sync_info32 sync;
 };
 struct sgx545_map_info_out { __u32 error, offset, byte_offset, real_size, user_address; };
 struct sgx545_release_map_out { __u32 error, unmap, user_address, real_size; };

@@ -194,10 +194,17 @@ With `native_bm=1`, the restricted bridge supports Intel i386 commands 3–5
 for client device-memory contexts and heap queries before firmware boot. Each
 open file gets its own native BM context and resource list. Repeated creates
 on the same file share one context until the last destroy. Command 6 can
-allocate from client heaps with `NO_SYNCOBJ`. Free allocations before the
+allocate from client heaps with or without `NO_SYNCOBJ`. Free allocations before the
 last destroy. Close and detach retire mappings before releasing the context.
 The initializer requires exclusive access and the sealed boot owner blocks
 client operations. These paths currently support CPU-side development only.
+
+Synchronized client allocations own a zeroed 24-byte Intel 1.7 counter
+record in the native sync heap. The i386 reply embeds its mapping token,
+sync handle and GPU completion addresses. The record and its device mapping
+retire with the parent buffer. The hybrid DDK has additional counters, so
+code accessing these records must use the Intel layout. Initializer buffers
+still require `NO_SYNCOBJ`.
 
 Services 0.21.0 also translates the i386 render and transfer context
 registration pairs (103/105 and 109/110). The bridge copies each image

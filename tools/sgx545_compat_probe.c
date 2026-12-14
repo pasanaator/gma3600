@@ -512,8 +512,8 @@ static void buffer_test(int fd, unsigned services, unsigned device, const char *
 static void device_reply(const struct sgx545_alloc_device_out *allocation,
 	const struct sgx545_heap32 *heap, unsigned alignment, unsigned flags)
 {
-	unsigned i;
 	const struct sgx545_client_mem32 *m = &allocation->mem;
+	const struct sgx545_sync_info32 *s = &allocation->sync;
 	if (allocation->error || !allocation->kernel_mem || m->kernel_mem != allocation->kernel_mem ||
 	    m->mapping != allocation->kernel_mem || m->alloc_size != 3 * 4096 + 17 ||
 	    m->flags != (flags | heap->attributes | SGX545_RAM_BACKED | SGX545_BUFFER_MULTI) ||
@@ -521,7 +521,8 @@ static void device_reply(const struct sgx545_alloc_device_out *allocation,
 	    m->sync_info || m->resource || m->next || (m->device_address & (alignment - 1)) ||
 	    m->device_address < heap->base || (__u64)m->device_address + 16384 > (__u64)heap->base + heap->size)
 		fail("device allocation reply", allocation->error);
-	for (i = 0; i < 5; i++) if (allocation->sync[i]) fail("unexpected sync object", i);
+	if (s->linear || s->write_complete_address || s->read_complete_address || s->mapping || s->handle)
+		fail("unexpected sync object", s->handle);
 }
 static void device_walk(int fd, unsigned services, unsigned device,
 	const struct sgx545_alloc_device_out *allocation)

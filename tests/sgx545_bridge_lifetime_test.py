@@ -27,7 +27,7 @@ def main():
         "static int backend_destroy_context(", "static int backend_create_context(", "static int backend_heap_info(",
         "static struct gma_sgx_device_allocation **device_slot(",
         "static int device_visit(", "static int device_free_owned(", "static int backend_free_device(",
-        "static int backend_alloc_device(", "static int backend_free_shared(",
+        "static int alloc_device_backing(", "static int backend_alloc_device(", "static int backend_free_shared(",
         "static int backend_unregister_hw(", "static int backend_register_hw(",
         "static int bridge_device_check(", "static int stage_requirements(",
         "static int stage_prepare(", "static int stage_validate(", "static void stage_drop_metadata(", "static int stage_commit(",
