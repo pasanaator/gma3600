@@ -136,6 +136,18 @@ int gma3600_sgx_bm_release(void **owner)
 	return 0;
 }
 
+/* Both client and initializer heaps use kernel-only BM aliases. The original
+ * CPU mapping type stays in the client record and never changes page access. */
+static int bm_mapping_flags_valid(__u32 flags)
+{
+	if (flags & SGX545_BUFFER_SINGLE) {
+		if (flags & SGX545_BUFFER_MULTI)
+			return 0;
+		flags = (flags & ~SGX545_BUFFER_SINGLE) | SGX545_BUFFER_MULTI;
+	}
+	return sgx545_device_effective_flags_valid(flags);
+}
+
 int gma3600_sgx_bm_allocate(void *native_heap, const __u32 *physical, __u32 count,
 	void *linear, __u32 bytes, __u32 flags, __u32 alignment,
 	void **owner, struct gma_sgx_mmu_binding *binding)
@@ -147,7 +159,7 @@ int gma3600_sgx_bm_allocate(void *native_heap, const __u32 *physical, __u32 coun
 	if (!owner || *owner || !binding || !heap || !linear || ((IMG_UINTPTR_T)linear & 4095) || !physical ||
 	    !bytes || bytes > SGX545_BUFFER_MAX_BYTES || !count || count > 256 || count != (bytes + 4095) / 4096 ||
 	    alignment < 4096 || alignment > SGX545_BUFFER_MAX_BYTES || (alignment & (alignment - 1)) ||
-	    !sgx545_device_effective_flags_valid(flags)) return -EINVAL;
+	    !bm_mapping_flags_valid(flags)) return -EINVAL;
 	OSMemSet(binding, 0, sizeof(*binding));
 	ret = gma3600_sgx_mmu_checkpoint(heap->pMMUHeap, &capacity, &tables);
 	if (ret) return ret;

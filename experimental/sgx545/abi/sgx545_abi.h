@@ -48,6 +48,9 @@ struct sgx545_bridge_request {
 #define SGX545_COMMAND(number)      (SGX545_COMMAND_BASE | (number))
 #define SGX545_CMD_ENUMERATE        0U
 #define SGX545_CMD_ACQUIRE          1U
+#define SGX545_CMD_CREATE_CONTEXT   3U
+#define SGX545_CMD_DESTROY_CONTEXT  4U
+#define SGX545_CMD_HEAP_INFO        5U
 #define SGX545_CMD_ALLOC_DEVICE     6U
 #define SGX545_CMD_FREE_DEVICE      7U
 #define SGX545_CMD_MAP_INFO         11U
@@ -70,6 +73,7 @@ struct sgx545_bridge_request {
 #define SGX545_BUFFER_WC            0x00004000U
 #define SGX545_BUFFER_CACHE_MASK    0x00007000U
 #define SGX545_BUFFER_MULTI         0x00020000U
+#define SGX545_BUFFER_SINGLE        0x00010000U
 #define SGX545_BUFFER_MAX_BYTES     0x00100000U
 #define SGX545_DEVICE_FLAGS        (SGX545_BUFFER_WC | 0x0000000bU) /* RW, no sync */
 #define SGX545_RAM_BACKED           0x00000200U
@@ -131,6 +135,14 @@ struct sgx545_intel_enumerate_out32 {
 };
 struct sgx545_handle_out { __u32 error, handle; };
 struct sgx545_heap32 { __u32 id, handle, base, size, attributes, tile_stride; };
+struct sgx545_heap_info_out {
+	__u32 error, count;
+	struct sgx545_heap32 heaps[SGX545_MAX_HEAPS];
+};
+struct sgx545_context_out {
+	__u32 error, context, count;
+	struct sgx545_heap32 heaps[SGX545_MAX_HEAPS];
+};
 struct sgx545_init_info_out {
 	__u32 error, page_directory;
 	struct sgx545_heap32 heaps[SGX545_MAX_HEAPS];
@@ -272,6 +284,7 @@ static inline struct sgx545_content_measure sgx545_measure_content(const void *l
 struct sgx545_session {
 	__u32 services, device, device_index, device_type;
 	__u32 initializer, init_info;
+	__u32 context, context_refs;
 };
 struct sgx545_bridge_ops {
 	int (*connect)(void *ctx, __u32 *token);
@@ -295,6 +308,9 @@ struct sgx545_bridge_ops {
 	int (*alloc_device)(void *ctx, __u32 heap, __u32 flags, __u32 bytes,
 		__u32 alignment, struct sgx545_alloc_device_out *out);
 	int (*free_device)(void *ctx, __u32 token);
+	int (*create_context)(void *ctx, struct sgx545_context_out *out);
+	int (*heap_info)(void *ctx, struct sgx545_heap_info_out *out);
+	int (*destroy_context)(void *ctx);
 };
 
 /* Backend: zero=success, positive=DDK error, negative=Linux errno.

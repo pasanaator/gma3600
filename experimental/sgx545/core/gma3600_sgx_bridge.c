@@ -16,6 +16,7 @@
 #include "lock.h"
 #include "handle.h"
 #include "pvr_bridge.h"
+#include "pvr_bridge_km.h"
 #include "sgx_bridge.h"
 #include "sgxinfo.h"
 #include "sgxinfokm.h"
@@ -68,6 +69,7 @@ static_assert(_IOC_NR(PVRSRV_BRIDGE_MHANDLE_TO_MMAP_DATA) == SGX545_CMD_MAP_INFO
 static_assert(SGX545_BUFFER_WC == PVRSRV_HAP_WRITECOMBINE);
 static_assert(SGX545_BUFFER_CACHE_MASK == PVRSRV_HAP_CACHETYPE_MASK);
 static_assert(SGX545_BUFFER_MULTI == PVRSRV_HAP_MULTI_PROCESS);
+static_assert(SGX545_BUFFER_SINGLE == PVRSRV_HAP_SINGLE_PROCESS);
 static_assert(_IOC_SIZE(SGX545_IOCTL_INIT_REQUIREMENTS) == sizeof(struct sgx545_init_requirements));
 static_assert(_IOC_SIZE(SGX545_IOCTL_INIT_STAGE) == sizeof(struct sgx545_init_stage));
 static_assert(_IOC_SIZE(SGX545_IOCTL_INIT_VALIDATE) == sizeof(struct sgx545_init_stage));
@@ -89,6 +91,7 @@ struct gma_sgx_bridge {
 	struct gma_sgx_file *init_owner;
 	struct gma_sgx_buffers *buffers;
 	struct gma_sgx_stage *stage;
+	u32 client_contexts;
 	u32 next_token;
 	bool online, registered, native_bm;
 };
@@ -118,6 +121,10 @@ struct gma_sgx_file {
 	struct sgx545_session session;
 	PVRSRV_HANDLE_BASE *handles;
 	IMG_HANDLE service_handle, device_handle;
+	/* A client and the initializer never share a heap cache or handle base. */
+	PVRSRV_PER_PROCESS_DATA client;
+	IMG_HANDLE memory_context;
+	u32 context_token, client_heap_count;
 	bool counted, closed;
 	IMG_HANDLE heap_handles[SGX545_MAX_HEAPS];
 	struct sgx545_init_info_out init_info;
@@ -241,7 +248,7 @@ static int backend_init_connect(void *ctx)
 
 	if (!OSProcHasPrivSrvInit())
 		return -EPERM;
-	if (!f->handles || b->init_owner ||
+	if (!f->handles || b->init_owner || b->client_contexts ||
 	    PVRSRVGetInitServerState(PVRSRV_INIT_SERVER_RUNNING) ||
 	    PVRSRVGetInitServerState(PVRSRV_INIT_SERVER_RAN))
 		return PVRSRV_ERROR_SRV_CONNECT_FAILED;
@@ -297,12 +304,53 @@ static int backend_release_init_info(void *ctx)
 	return error;
 }
 
+static int cache_heaps(struct gma_sgx_file *f, const PVRSRV_HEAP_INFO *heaps, u32 count)
+{
+	u32 i, j;
+	int ret;
+
+	if (count > SGX545_MAX_HEAPS)
+		return -EOVERFLOW;
+	for (i = 0; i < count; i++) {
+		const PVRSRV_HEAP_INFO *heap = &heaps[i];
+		struct sgx545_heap32 *wire = &f->init_info.heaps[i];
+
+		wire->id = heap->ui32HeapID;
+		if (wire->id == SGX545_UNDEFINED_HEAP)
+			continue;
+		wire->base = heap->sDevVAddrBase.uiAddr;
+		wire->size = heap->ui32HeapByteSize;
+		wire->attributes = heap->ui32Attribs;
+		wire->tile_stride = heap->ui32XTileStride;
+		if (!heap->hDevMemHeap)
+			continue;
+		for (j = 0; j < i; j++)
+			if (heaps[j].ui32HeapID != SGX545_UNDEFINED_HEAP &&
+			    heaps[j].hDevMemHeap == heap->hDevMemHeap)
+				break;
+		if (j < i) {
+			wire->handle = f->init_info.heaps[j].handle;
+			continue;
+		}
+		ret = new_token(f->bridge, &wire->handle);
+		if (ret)
+			return ret;
+		ret = PVRSRVAllocHandle(f->handles, &f->heap_handles[i], heap->hDevMemHeap,
+					PVRSRV_HANDLE_TYPE_DEV_MEM_HEAP, PVRSRV_HANDLE_ALLOC_FLAG_SHARED);
+		if (ret)
+			return ret;
+		f->heap_count++;
+		f->bridge->stats.heap_handles++;
+	}
+	f->info_ready = true;
+	return 0;
+}
+
 static int backend_init_info(void *ctx, struct sgx545_init_info_out *out)
 {
 	struct gma_sgx_file *f = ctx;
 	SGX_BRIDGE_INFO_FOR_SRVINIT info = {0};
 	IMG_HANDLE device;
-	unsigned int i, j;
 	int ret;
 
 	if (f->bridge->init_owner != f)
@@ -321,45 +369,85 @@ static int backend_init_info(void *ctx, struct sgx545_init_info_out *out)
 	if (ret)
 		return ret;
 	f->init_info.page_directory = info.sPDDevPAddr.uiAddr;
-	for (i = 0; i < SGX545_MAX_HEAPS; i++) {
-		const PVRSRV_HEAP_INFO *heap = &info.asHeapInfo[i];
-		struct sgx545_heap32 *wire = &f->init_info.heaps[i];
-
-		wire->id = heap->ui32HeapID;
-		if (wire->id == SGX545_UNDEFINED_HEAP)
-			continue;
-		wire->base = heap->sDevVAddrBase.uiAddr;
-		wire->size = heap->ui32HeapByteSize;
-		wire->attributes = heap->ui32Attribs;
-		wire->tile_stride = heap->ui32XTileStride;
-		if (!heap->hDevMemHeap)
-			continue;
-		/* Shared native heaps get one owned handle and one opaque wire ID. */
-		for (j = 0; j < i; j++)
-			if (info.asHeapInfo[j].ui32HeapID != SGX545_UNDEFINED_HEAP &&
-			    info.asHeapInfo[j].hDevMemHeap == heap->hDevMemHeap)
-				break;
-		if (j < i) {
-			wire->handle = f->init_info.heaps[j].handle;
-			continue;
-		}
-		ret = new_token(f->bridge, &wire->handle);
-		if (ret)
-			goto fail;
-		ret = PVRSRVAllocHandle(f->handles, &f->heap_handles[i], heap->hDevMemHeap,
-					PVRSRV_HANDLE_TYPE_DEV_MEM_HEAP, PVRSRV_HANDLE_ALLOC_FLAG_SHARED);
-		if (ret)
-			goto fail;
-		f->heap_count++;
-		f->bridge->stats.heap_handles++;
-	}
-	f->info_ready = true;
+	ret = cache_heaps(f, info.asHeapInfo, SGX545_MAX_HEAPS);
+	if (ret)
+		return backend_release_init_info(f) ? -EIO : ret;
 	*out = f->init_info;
 	return 0;
-fail:
+}
+
+static int backend_destroy_context(void *ctx)
+{
+	struct gma_sgx_file *f = ctx;
+
+	if (!f->client.hResManContext)
+		return -ENOENT;
+	if (f->device_allocations)
+		return -EBUSY;
 	if (backend_release_init_info(f))
 		return -EIO;
-	return ret;
+	/* The only resource registered on this private list is the BM context.
+	 * ResMan runs its destructor once, after all wrapped pages are retired. */
+	PVRSRVResManDisconnect(f->client.hResManContext, IMG_FALSE);
+	memset(&f->client, 0, sizeof(f->client));
+	f->memory_context = NULL;
+	f->context_token = f->client_heap_count = 0;
+	f->bridge->client_contexts--;
+	return 0;
+}
+
+static int backend_create_context(void *ctx, struct sgx545_context_out *out)
+{
+	struct gma_sgx_file *f = ctx;
+	struct gma_sgx_bridge *b = f->bridge;
+	PVRSRV_HEAP_INFO heaps[SGX545_MAX_HEAPS] = {0};
+	IMG_BOOL shared[SGX545_MAX_HEAPS] = {0}, created = IMG_FALSE;
+	IMG_HANDLE device;
+	int ret;
+
+	if (!b->native_bm)
+		return -EOPNOTSUPP;
+	if (b->init_owner || b->stage)
+		return -EBUSY;
+	if (f->info_dirty)
+		return -EIO;
+	if (!f->client.hResManContext) {
+		if (f->info_ready || f->device_allocations)
+			return -EBUSY;
+		ret = PVRSRVLookupHandle(f->handles, &device, f->device_handle,
+					 PVRSRV_HANDLE_TYPE_DEV_NODE);
+		if (ret)
+			return ret;
+		ret = PVRSRVResManConnect(&f->client, &f->client.hResManContext);
+		if (ret)
+			return ret;
+		b->client_contexts++;
+		ret = PVRSRVCreateDeviceMemContextKM(device, &f->client, &f->memory_context,
+				&f->client_heap_count, heaps, &created, shared);
+		if (!ret && (!created || !f->memory_context || !f->client_heap_count))
+			ret = -EIO;
+		if (!ret)
+			ret = cache_heaps(f, heaps, f->client_heap_count);
+		if (!ret)
+			ret = new_token(b, &f->context_token);
+		if (ret)
+			return backend_destroy_context(f) ? -EIO : ret;
+	}
+	out->context = f->context_token;
+	out->count = f->client_heap_count;
+	memcpy(out->heaps, f->init_info.heaps, sizeof(out->heaps));
+	return 0;
+}
+
+static int backend_heap_info(void *ctx, struct sgx545_heap_info_out *out)
+{
+	struct gma_sgx_file *f = ctx;
+
+	if (!f->memory_context || !f->info_ready || f->info_dirty)
+		return -EIO;
+	out->count = f->client_heap_count;
+	memcpy(out->heaps, f->init_info.heaps, sizeof(out->heaps));
+	return 0;
 }
 
 static struct gma_sgx_device_allocation **device_slot(struct gma_sgx_file *f, u32 token)
@@ -447,10 +535,10 @@ static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 by
 	struct gma_sgx_device_allocation *allocation;
 	struct device_visit_context visit = {.alignment = alignment, .native_bm = f->bridge->native_bm};
 	struct sgx545_alloc_shared_out backing;
-	u32 i, token;
+	u32 i, token, attrs;
 	int ret;
 
-	if (f->bridge->init_owner != f || !f->info_ready)
+	if ((!f->memory_context && f->bridge->init_owner != f) || !f->info_ready)
 		return -EACCES;
 	if (f->info_dirty)
 		return -EIO;
@@ -461,9 +549,17 @@ static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 by
 		return -ENOENT;
 	/* BM_Alloc inherits heap attributes when no CPU cache override is supplied.
 	 * The private backing provider implements only these WC system-memory heaps. */
+	attrs = f->init_info.heaps[i].attributes;
+	if (f->memory_context && (attrs & SGX545_BUFFER_SINGLE)) {
+		if ((attrs | flags) & SGX545_BUFFER_MULTI)
+			return -EOPNOTSUPP;
+		flags &= ~SGX545_BUFFER_SINGLE;
+	} else if (attrs & SGX545_BUFFER_SINGLE) {
+		return -EOPNOTSUPP;
+	}
 	if (!sgx545_device_flags_valid(flags) ||
-	    (f->init_info.heaps[i].attributes & SGX545_BUFFER_CACHE_MASK) != SGX545_BUFFER_WC ||
-	    (f->init_info.heaps[i].attributes & ~SGX545_HEAP_FLAGS))
+	    (attrs & SGX545_BUFFER_CACHE_MASK) != SGX545_BUFFER_WC ||
+	    (attrs & ~(SGX545_HEAP_FLAGS | SGX545_BUFFER_SINGLE)))
 		return -EOPNOTSUPP;
 	ret = PVRSRVLookupHandle(f->handles, (void **)&visit.heap, f->heap_handles[i],
 		PVRSRV_HANDLE_TYPE_DEV_MEM_HEAP);
@@ -485,7 +581,9 @@ static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 by
 	}
 	allocation->native_heap = visit.heap; allocation->alignment = alignment;
 	allocation->token = token;
-	allocation->flags = flags | f->init_info.heaps[i].attributes | SGX545_RAM_BACKED | SGX545_BUFFER_MULTI;
+	allocation->flags = flags | attrs | SGX545_RAM_BACKED;
+	if (!(attrs & SGX545_BUFFER_SINGLE))
+		allocation->flags |= SGX545_BUFFER_MULTI;
 	allocation->next = f->device_allocations;
 	f->device_allocations = allocation;
 	f->bridge->stats.device_allocations++;
@@ -1099,6 +1197,11 @@ static int backend_disconnect(void *ctx)
 		if (ret)
 			return ret;
 	}
+	if (f->client.hResManContext) {
+		ret = backend_destroy_context(f);
+		if (ret)
+			return ret;
+	}
 	gma_sgx_buffers_release_owner(f->bridge->buffers, f);
 	if (!f->handles)
 		return 0;
@@ -1177,6 +1280,8 @@ static const struct sgx545_bridge_ops bridge_ops = {
 	.alloc_shared = backend_alloc_shared, .free_shared = backend_free_shared, .map_info = backend_map_info,
 	.release_map = backend_release_map, .undo_map = backend_undo_map,
 	.alloc_device = backend_alloc_device, .free_device = backend_free_device,
+	.create_context = backend_create_context, .heap_info = backend_heap_info,
+	.destroy_context = backend_destroy_context,
 };
 
 static void bridge_free(struct kref *ref)

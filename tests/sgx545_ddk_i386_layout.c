@@ -14,6 +14,18 @@ _Static_assert(PVRSRV_MEM_EDM_PROTECT == SGX545_DEVICE_EDM_PROTECT, "EDM protect
 _Static_assert(PVRSRV_MEM_ZERO == SGX545_DEVICE_ZERO, "zeroed allocation flag");
 _Static_assert(PVRSRV_HAP_CACHETYPE_MASK == SGX545_BUFFER_CACHE_MASK, "CPU cache flag mask");
 _Static_assert(PVRSRV_HAP_MULTI_PROCESS == SGX545_BUFFER_MULTI, "multi-process heap mapping attribute");
+_Static_assert(PVRSRV_HAP_SINGLE_PROCESS == SGX545_BUFFER_SINGLE, "single-process heap mapping attribute");
+_Static_assert(PVRSRV_BRIDGE_CREATE_DEVMEMCONTEXT == SGX545_COMMAND(SGX545_CMD_CREATE_CONTEXT), "create context");
+_Static_assert(PVRSRV_BRIDGE_DESTROY_DEVMEMCONTEXT == SGX545_COMMAND(SGX545_CMD_DESTROY_CONTEXT), "destroy context");
+_Static_assert(PVRSRV_BRIDGE_GET_DEVMEM_HEAPINFO == SGX545_COMMAND(SGX545_CMD_HEAP_INFO), "client heap info");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_CREATE_DEVMEMCONTEXT) == 8, "context create payload");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_DESTROY_DEVMEMCONTEXT) == 12, "context destroy payload");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_GET_DEVMEM_HEAPINFO) == 12, "heap query payload");
+_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_CREATE_DEVMEMCONTEXT) == sizeof(struct sgx545_context_out), "context reply");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_CREATE_DEVMEMCONTEXT, hDevMemContext) == 4, "context token");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_CREATE_DEVMEMCONTEXT, sHeapInfo) == 12, "context heaps");
+_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_GET_DEVMEM_HEAPINFO) == sizeof(struct sgx545_heap_info_out), "heap reply");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_GET_DEVMEM_HEAPINFO, sHeapInfo) == 8, "client heaps");
 _Static_assert(PVRSRV_MEM_READ == SGX545_DEVICE_READ, "GPU read access flag");
 _Static_assert(PVRSRV_MEM_WRITE == SGX545_DEVICE_WRITE, "GPU write access flag");
 _Static_assert(PVRSRV_MEM_NO_SYNCOBJ == SGX545_DEVICE_NO_SYNC, "no sync object flag");

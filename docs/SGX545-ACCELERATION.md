@@ -190,6 +190,15 @@ without executing the initializer. Executable handoff, remaining mapping APIs,
 DMA, power/IRQ integration and rendering remain unfinished.
 No DRM rendering interface is exposed yet.
 
+With `native_bm=1`, the restricted bridge supports Intel i386 commands 3–5
+for client device-memory contexts and heap queries before firmware boot. Each
+open file gets its own native BM context and resource list. Repeated creates
+on the same file share one context until the last destroy. Command 6 can
+allocate from client heaps with `NO_SYNCOBJ`. Free allocations before the
+last destroy. Close and detach retire mappings before releasing the context.
+The initializer requires exclusive access and the sealed boot owner blocks
+client operations. These paths currently support CPU-side development only.
+
 The initializer ABI audit also measures the CPU-side render bridge requests for
 context registration and release, TA kicks, and transfer submission. Inspect
 `assessment.render_bridge` in its JSON output for the original i386,

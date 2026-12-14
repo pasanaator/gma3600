@@ -35,6 +35,8 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		struct sgx545_map_info_out mapped;
 		struct sgx545_release_map_out released;
 		struct sgx545_alloc_device_out device;
+		struct sgx545_context_out context;
+		struct sgx545_heap_info_out heaps;
 	} out = {0};
 	__u32 in[15] = {0}, cmd, token = 0, out_size, i;
 	int ret, copied, rollback = 0, created = 0;
@@ -50,6 +52,21 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		break;
 	case SGX545_CMD_ACQUIRE:
 		out_size = sizeof(out.handle);
+		if (r->in_size != 12)
+			return -EINVAL;
+		break;
+	case SGX545_CMD_CREATE_CONTEXT:
+		out_size = sizeof(out.context);
+		if (r->in_size != 8)
+			return -EINVAL;
+		break;
+	case SGX545_CMD_DESTROY_CONTEXT:
+		out_size = r->out_size;
+		if (r->in_size != 12 || (out_size != 4 && out_size != 8))
+			return -EINVAL;
+		break;
+	case SGX545_CMD_HEAP_INFO:
+		out_size = sizeof(out.heaps);
 		if (r->in_size != 12)
 			return -EINVAL;
 		break;
@@ -200,6 +217,8 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		out.handle.error = ret;
 		break;
 	case SGX545_CMD_INIT_CONNECT:
+		if (s->context)
+			return -EBUSY;
 		ret = ops->init_connect(ctx);
 		if (ret < 0)
 			return ret;
@@ -261,12 +280,45 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		if (ret < 0) return ret;
 		out.released.error = ret;
 		break;
+	case SGX545_CMD_CREATE_CONTEXT:
+		if (s->initializer || s->init_info)
+			return -EBUSY;
+		if (!s->device || in[1] != s->device)
+			return -ENOENT;
+		if (s->context_refs == ~0U)
+			return -EOVERFLOW;
+		ret = ops->create_context(ctx, &out.context);
+		if (ret < 0)
+			return ret;
+		out.context.error = ret;
+		created = !ret && !s->context;
+		break;
+	case SGX545_CMD_HEAP_INFO:
+	case SGX545_CMD_DESTROY_CONTEXT:
+		if (!s->device || in[1] != s->device || !s->context || in[2] != s->context)
+			return -ENOENT;
+		if (cmd == SGX545_CMD_HEAP_INFO) {
+			ret = ops->heap_info(ctx, &out.heaps);
+		} else {
+			/* Multiple opens of this file's context share a single native
+			 * reference. Commit destruction before the user copy, like FREE. */
+			ret = s->context_refs == 1 ? ops->destroy_context(ctx) : 0;
+			if (!ret) {
+				s->context_refs--;
+				if (!s->context_refs)
+					s->context = 0;
+			}
+		}
+		if (ret < 0)
+			return ret;
+		out.handle.error = ret;
+		break;
 	case SGX545_CMD_ALLOC_DEVICE:
-		if (!s->initializer || !s->init_info)
+		if (!s->context && (!s->initializer || !s->init_info))
 			return -EACCES;
 		if (!s->device || in[1] != s->device)
 			return -ENOENT;
-		if (!sgx545_device_flags_valid(in[3]))
+		if (!sgx545_device_flags_valid(s->context ? in[3] & ~SGX545_BUFFER_SINGLE : in[3]))
 			return -EOPNOTSUPP;
 		if (!in[4] || in[4] > SGX545_BUFFER_MAX_BYTES ||
 		    (in[5] && (in[5] > SGX545_BUFFER_MAX_BYTES || (in[5] & (in[5] - 1)))))
@@ -290,6 +342,10 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		break;
 	}
 	copied = ops->copy_out(ctx, r->param_out, &out, out_size);
+	if (cmd == SGX545_CMD_CREATE_CONTEXT && !ret && !copied) {
+		s->context = out.context.context;
+		s->context_refs++;
+	}
 	if (copied && !ret && (cmd == SGX545_CMD_MAP_INFO || cmd == SGX545_CMD_RELEASE_MAP)) {
 		rollback = ops->undo_map(ctx, in[1], cmd == SGX545_CMD_RELEASE_MAP);
 		if (rollback) return -EIO;
@@ -305,6 +361,8 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 			rollback = ops->free_shared(ctx, out.allocated.kernel_mem);
 		else if (cmd == SGX545_CMD_ALLOC_DEVICE)
 			rollback = ops->free_device(ctx, out.device.kernel_mem);
+		else if (cmd == SGX545_CMD_CREATE_CONTEXT)
+			rollback = ops->destroy_context(ctx);
 		else
 			rollback = ops->release_init_info(ctx);
 	}

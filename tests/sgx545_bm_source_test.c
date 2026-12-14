@@ -198,7 +198,10 @@ int main(void)
         assert(gma3600_sgx_bm_allocate(&heap, pages, 4, backing, 16380, flags, 4096, &failed, &failed_binding) == -ENOMEM);
         assert(!failed && !failed_binding.live && areas_live == 1 && allocations == 4);
         fail_va = 0;
-        assert(!gma3600_sgx_bm_allocate(&heap, pages, 4, backing, 16380, flags, 4096, &second, &b));
+        assert(gma3600_sgx_bm_allocate(&heap, pages, 4, backing, 16380, flags | SGX545_BUFFER_SINGLE,
+                                      4096, &second, &b) == -EINVAL);
+        unsigned client_flags = (flags & ~SGX545_BUFFER_MULTI) | SGX545_BUFFER_SINGLE;
+        assert(!gma3600_sgx_bm_allocate(&heap, pages, 4, backing, 16380, client_flags, 4096, &second, &b));
         assert(allocations == 8 && areas_live == 2 && a.address != b.address);
         info.pvLinAddrKM = backing; info.sDevVAddr.uiAddr = a.address; info.ui32Flags = flags; info.uAllocSize = 16380;
         assert(!gma3600_sgx_bm_info(first, &info, 1) && !gma3600_sgx_bm_info(first, &info, 0));

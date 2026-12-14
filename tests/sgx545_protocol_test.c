@@ -528,7 +528,7 @@ int main(void)
 
 	assert(run(&s, &f, 0) == -ENOENT);
 	for (i = 0; i < 256; i++) {
-		if (i == 0 || i == 1 || i == 6 || i == 7 || i == 11 || i == 12 || i == 13 || i == 27 || i == 63 || i == 64 || i == 67 || i == 68 || i == 98)
+		if (i == 0 || i == 1 || (i >= 3 && i <= 7) || i == 11 || i == 12 || i == 13 || i == 27 || i == 63 || i == 64 || i == 67 || i == 68 || i == 98)
 			continue;
 		assert(run(&s, &f, i) == -EOPNOTSUPP);
 	}

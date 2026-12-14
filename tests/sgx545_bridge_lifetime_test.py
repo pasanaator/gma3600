@@ -23,7 +23,8 @@ def main():
     for signature in (
         "static int new_token(", "static int backend_connect(",
         "static int backend_init_connect(", "static int backend_init_abort(",
-        "static int backend_release_init_info(", "static int backend_init_info(",
+        "static int backend_release_init_info(", "static int cache_heaps(", "static int backend_init_info(",
+        "static int backend_destroy_context(", "static int backend_create_context(", "static int backend_heap_info(",
         "static struct gma_sgx_device_allocation **device_slot(",
         "static int device_visit(", "static int device_free_owned(", "static int backend_free_device(",
         "static int backend_alloc_device(", "static int backend_free_shared(",
@@ -51,6 +52,7 @@ def main():
                         "-I", str(root / "experimental/sgx545/abi"),
                         "-I", str(root / "experimental/sgx545/core"),
                         str(root / "tests/sgx545_bridge_lifetime_test.c"),
+                        str(root / "experimental/sgx545/abi/sgx545_protocol.c"),
                         "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)
 
