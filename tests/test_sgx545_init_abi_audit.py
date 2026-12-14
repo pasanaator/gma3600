@@ -19,9 +19,9 @@ class InitAbiAuditTests(unittest.TestCase):
     def test_section_schema_rejects_truncation_unknown_magic_and_version(self):
         names = audit.field_names()
         values = [0] * len(names)
-        values[:2] = [0x53475841, 3]
+        values[:2] = [0x53475841, 4]
         encoded = struct.pack("<" + "I" * len(values), *values)
-        self.assertEqual(audit.decode_manifest(encoded, names)["version"], 3)
+        self.assertEqual(audit.decode_manifest(encoded, names)["version"], 4)
         for invalid in (encoded[:-1], encoded + b"\0", b"BAD!" + encoded[4:],
                         encoded[:4] + struct.pack("<I", 1) + encoded[8:]):
             with self.assertRaises(ValueError):
@@ -68,6 +68,18 @@ class InitAbiAuditTests(unittest.TestCase):
         self.assertFalse(audit.compare(reference, reference, native)["selected_firmware_control_layouts_match"])
         native["build_options"] ^= 0x8
         self.assertFalse(audit.compare(reference, reference, native)["masked_build_options_match"])
+
+    def test_render_differences_do_not_change_initializer_verdict(self):
+        reference = dict.fromkeys(audit.field_names(), 0)
+        compat = dict(reference, render_kick_bytes=1)
+        native = dict(compat, render_register_pointer_offset=2)
+        result = audit.compare(reference, compat, native)
+        self.assertTrue(result["selected_i386_wire_supported"])
+        self.assertTrue(result["selected_firmware_control_layouts_match"])
+        render = result["render_bridge"]
+        self.assertEqual(set(render["i386_header_differences"]), {"render_kick_bytes"})
+        self.assertEqual(set(render["intel_i386_to_native_differences"]),
+                         {"render_kick_bytes", "render_register_pointer_offset"})
 
     def test_saved_build_command_is_only_parsed_for_defines(self):
         command = 'savedcmd_object := compiler -D__KERNEL__ -DMODULE -DKBUILD_MODNAME="test" -D__KBUILD_MODNAME=test -DCC_USING_FENTRY -DSGX545 -DSGX_CORE_REV=10131 -DPVR_ABI_COMPAT=1,7,862890 ; other-command\n'

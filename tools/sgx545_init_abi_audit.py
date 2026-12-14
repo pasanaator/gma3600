@@ -49,7 +49,7 @@ def decode_manifest(data, names):
     if len(data) != len(names) * 4:
         raise ValueError("Incorrect ABI section length")
     result = dict(zip(names, struct.unpack("<" + "I" * len(names), data)))
-    if result.get("magic") != 0x53475841 or result.get("version") != 3:
+    if result.get("magic") != 0x53475841 or result.get("version") != 4:
         raise ValueError("Unknown ABI manifest magic/version")
     return result
 
@@ -68,7 +68,9 @@ def differences(reference, other, names):
 
 
 def compare(reference, compat, native):
-    wire = differences(reference, compat, sorted(set(reference) - EXCLUDED_FROM_WIRE))
+    render_names = sorted(name for name in reference if name.startswith("render_"))
+    wire_names = set(reference) - EXCLUDED_FROM_WIRE - set(render_names)
+    wire = differences(reference, compat, sorted(wire_names))
     supported_aliases = {}
     for field, wire_field, original_bytes, compat_bytes in (
         ("connect_reply_bytes", "wire_connect_reply_bytes", 8, 12),
@@ -100,6 +102,11 @@ def compare(reference, compat, native):
             name for name in reference if name.startswith("init2_") or name == "bridge_package_bytes"])),
         "native_translation_differences": differences(compat, native, [
             name for name in reference if name.startswith("init2_") or name == "bridge_package_bytes"]),
+        "render_bridge": {
+            "i386_header_differences": differences(reference, compat, render_names),
+            "intel_i386_to_native_differences": differences(reference, native, render_names),
+            "scope": "Selected CPU-side bridge layouts; private firmware payloads and render execution are outside this audit",
+        },
         "firmware_revision_or_execution_verified": False,
     }
 
@@ -187,6 +194,8 @@ def main():
         (output / "init-abi-report.json").write_text(json.dumps(report, indent=2) + "\n")
         print("Initializer ABI report:", output / "init-abi-report.json")
         print("i386 request:", reference["init2_request_bytes"], "bytes; native kernel request:", native["init2_request_bytes"], "bytes")
+        for field in ("render_register_bytes", "render_kick_bytes", "render_transfer_bytes"):
+            print(f"{field}: Intel i386={reference[field]}, compatibility i386={compat[field]}, native amd64={native[field]}")
         if not assessment["selected_i386_wire_supported"] or not assessment["selected_firmware_control_layouts_match"] or not assessment["masked_build_options_match"]:
             print("FAIL: selected ABI measurements differ; inspect report")
             return 1

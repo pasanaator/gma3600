@@ -190,6 +190,19 @@ without executing the initializer. Executable handoff, remaining mapping APIs,
 DMA, power/IRQ integration and rendering remain unfinished.
 No DRM rendering interface is exposed yet.
 
+The initializer ABI audit also measures the CPU-side render bridge requests for
+context registration and release, TA kicks, and transfer submission. Inspect
+`assessment.render_bridge` in its JSON output for the original i386,
+compatibility-header i386, and native amd64 differences. Submission also
+requires ownership checks for contexts, sync objects and command memory, and
+validation of the private firmware payload layouts.
+
+A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
+renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop
+OpenGL version it requires. The historical Intel i386 userspace exposes GLES2.
+Desktop GLX needs an OpenGL implementation at the application's architecture,
+along with rendering, synchronization and presentation on the SGX545.
+
 ## Inspected source references
 
 All compatibility statements above refer to inspected files, not untested
