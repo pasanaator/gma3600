@@ -11,6 +11,13 @@
 #include "sgx545_render.h"
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define READ_ONCE(v) (v)
+#define WRITE_ONCE(v,x) ((v) = (x))
+#define CAP_SYS_RAWIO 17
+#define LOCKDOWN_PCI_ACCESS 4
+static bool rawio, lockdown, render_enabled;
+static bool capable(int cap) { assert(cap == CAP_SYS_RAWIO); return rawio; }
+static bool security_locked_down(int reason) { assert(reason == LOCKDOWN_PCI_ACCESS); return lockdown; }
+static bool gma3600_sgx_render_enabled(void) { return render_enabled; }
 #include "gma3600_sgx_boot.h"
 #include "gma3600_sgx_live.h"
 #include "gma3600_sgx_mmu.h"
@@ -214,6 +221,26 @@ static unsigned native_live, native_stops;
 static void *lease_identity;
 static int fail_lease_acquire, fail_lease_release;
 static bool firmware_enabled, firmware_info_enabled;
+static bool fail_cleanup, fail_completion;
+int gma_sgx_live_execute(struct gma_sgx_live *l, struct gma_sgx_job *job)
+{
+    assert(l->sealed && l->info.complete && job->data[1]);
+    if (job->commit) {
+        int ret = job->commit(job->plan);
+        if (ret) return ret;
+        assert(!job->fence[0] && !job->fence[1]);
+        assert(job->fence_count == 1 || (job->fence_count == 2 && job->type == GMA_SGX_JOB_TA));
+        job->sequence = ++l->issued + 1;
+        if (fail_completion) return l->job_error = -ETIMEDOUT;
+        job->fence[0] = 1;
+        if (job->fence_count == 2) job->fence[1] = 1;
+    } else {
+        assert(job->type == GMA_SGX_JOB_CLEAN_RENDER || job->type == GMA_SGX_JOB_CLEAN_TRANSFER);
+        if (fail_cleanup) return -EBUSY;
+        l->cleanup_complete++;
+    }
+    return 0;
+}
 static unsigned firmware_query_calls;
 static bool gma3600_sgx_firmware_info_enabled(void) { return firmware_info_enabled; }
 int gma_sgx_live_info(struct gma_sgx_live *l) { assert(l->sealed && l->boot.state==GMA_SGX_BOOT_READY);firmware_query_calls++;l->info.attempted=l->info.issued=l->info.complete=1;return 0; }
@@ -569,7 +596,7 @@ static void client_hw_images(struct gma_sgx_file *f, struct gma_sgx_file *other)
     assert(!client_request(f, 103, in, 24, &render, 12) && render.address && render.handle);
     assert(!gma_sgx_buffer_describe(f->bridge->buffers, &f->hw_contexts, render.handle, &linear, &size));
     memcpy(&pd, (unsigned char *)linear + 5, sizeof(pd));
-    assert(size == 68 && pd == 0x30a000 && !memcmp(linear, client_image, 5));
+    assert(size == 76 && pd == 0x30a000 && !memcmp(linear, client_image, 5));
     assert(!memcmp((unsigned char *)linear + 9, client_image + 9, 59));
     assert(gma_sgx_buffer_describe(f->bridge->buffers, f, render.handle, &linear, &size) == -ENOENT);
     assert(backend_free_device(f, render.handle) == -ENOENT);
@@ -763,6 +790,130 @@ static void client_submissions(struct gma_sgx_file *f, struct gma_sgx_file *othe
     release[3] = render.handle;
     assert(!client_request(f, 105, release, 16, reply, 4) && !bm_live);
 #undef SEND_TRANSFER
+}
+static void client_live_submission(void)
+{
+    struct device dev = {0};
+    struct file file, second;
+    struct gma_sgx_bridge *b;
+    struct gma_sgx_file *f, *other, initializer = {0};
+    struct gma_sgx_live live = {.sealed=1, .attached=1, .runtime=&fake_device};
+    struct gma_sgx_stage stage = {.live=&live, .runtime=&fake_device, .parent_leased=true,
+                                  .runtime_owner=&initializer};
+    struct sgx545_context_out ctx, other_ctx;
+    struct sgx545_hw_context_out render, transfer;
+    struct sgx545_alloc_device_out ccb, target;
+    struct sgx545_submission request = {0};
+    struct sgx545_kick32 *k = &request.kick;
+    struct sgx545_transfer32 *t = &request.transfer;
+    struct gma_sgx_render_plan plan = {0};
+    struct sgx545_ta_shared *ta;
+    struct sgx545_transfer_shared *copy;
+    struct sgx545_sync_data32 *counter;
+    u32 reg[] = {0,0,0x4000,68,4,0}, reply[2]={42,42}, bytes, *dst;
+    void *linear;
+    struct vm_area_struct vma;
+
+    use_native_bm = true;
+    b = start(&dev);
+    f = open_(b,&file);
+    other = open_(b,&second);
+    initializer.bridge = b;
+    b->stage = &stage;
+    b->init_owner = &initializer;
+    b->stats.native_bindings = 1;
+    live.boot.state = GMA_SGX_BOOT_READY;
+    assert(!render_available(f));
+    render_enabled = rawio = true;
+    live.info.complete = 1;
+    assert(!render_available(f)); /* initializer has not exited */
+    initializer.closed = true;
+    assert(render_available(f));
+    assert(!bridge_services_blocked(f, SGX545_CMD_CONNECT));
+    assert(bridge_services_blocked(f, SGX545_CMD_INIT_CONNECT));
+    assert(bridge_services_blocked(&initializer, SGX545_CMD_DISCONNECT));
+    assert(!render_available(&((struct gma_sgx_file){.bridge=b,.handles=(void *)1})));
+    rawio = false; assert(!render_available(f)); rawio = true;
+    lockdown = true; assert(!render_available(f)); lockdown = false;
+    live.info.complete = 0; assert(!render_available(f)); live.info.complete = 1;
+    live.info.mismatches = 1; assert(!render_available(f)); live.info.mismatches = 0;
+    assert(!backend_connect(f,&f->session.services) && f->live_client);
+    assert(!backend_connect(other,&other->session.services) && other->live_client);
+    attach_device(f); attach_device(other);
+    assert(!new_token(b,&f->session.device) && !new_token(b,&other->session.device));
+    reg[1]=f->session.device;
+    assert(!client_request(f,3,reg,8,&ctx,sizeof(ctx)) && ctx.context);
+    assert(backend_create_context(other,&other_ctx)==-EBUSY);
+    assert(!bridge_mmap(&file,&vma));
+    rawio=false; assert(bridge_mmap(&file,&vma)==-EBUSY); rawio=true;
+    reg[5]=ctx.context;
+    assert(!client_request(f,103,reg,24,&render,12));
+    reg[3]=180;
+    assert(!client_request(f,109,reg,24,&transfer,12));
+    assert(!backend_alloc_device(f,ctx.heaps[0].handle,SGX545_DEVICE_ACCESS,1024,4096,&ccb));
+    assert(!backend_alloc_device(f,ctx.heaps[0].handle,SGX545_DEVICE_FLAGS,24,4096,&target));
+    assert(!gma_sgx_buffer_describe(b->buffers,f,ccb.kernel_mem,&linear,&bytes));
+    memset(linear,0,bytes);
+    ta=linear;
+    copy=(void *)((unsigned char *)linear+512);
+    assert(!gma_sgx_buffer_describe(b->buffers,f,ccb.sync.handle,&linear,&bytes));
+    memset(linear,0,bytes);
+    counter=linear;
+    assert(!gma_sgx_buffer_describe(b->buffers,f,target.kernel_mem,&linear,&bytes));
+    dst=linear; dst[0]=0x1000;
+    k->device=f->session.device; k->context=ctx.context; k->data[1]=render.address;
+    k->ccb=ccb.kernel_mem; k->first=1;
+    k->src_count=1; k->src[0]=ccb.sync.handle;
+    k->dst_count=1; k->dst_pointer=0x4000; k->dst_list=target.kernel_mem;
+    request.dst[0]=ccb.sync.handle;
+    memcpy(client_image,request.dst,4);
+    assert(!render_prepare(f,86,&request,&plan));
+    counter->write_pending=1;
+    assert(render_commit(&plan)==-EAGAIN && !counter->read_pending && !ta->control);
+    counter->write_pending=0;
+    assert(!client_request(f,86,(const u32 *)k,564,reply,4) && !reply[0]);
+    assert(live.issued==1 && ta->control==1 && ta->ta_count==1 && !ta->d3_count);
+    assert(ta->ta[0].address==render.address+68 && ta->ta[0].value==1);
+    assert(counter->read_pending==1 && counter->write_pending==1);
+    assert(dst[0]==0x1000 && dst[1]==1 && dst[2]==1 && dst[5]==ccb.sync.write_complete_address);
+    assert(backend_free_device(f,ccb.kernel_mem)==-EBUSY);
+    assert(backend_free_device(f,target.kernel_mem)==-EBUSY);
+    k->first=0; k->last=1; k->src_count=0; k->dst_count=0;
+    k->ta_count=32;
+    for(unsigned i=0;i<32;i++)
+        k->ta[i]=(struct sgx545_update32){{target.mem.device_address,99},target.kernel_mem};
+    assert(client_request(f,86,(const u32 *)k,564,reply,4)==-ENOSPC && live.issued==1);
+    k->ta_count=1;
+    assert(!client_request(f,86,(const u32 *)k,564,reply,4) && live.issued==2);
+    assert(ta->ta_count==2 && ta->d3_count==1 && ta->ta[0].value==99);
+    assert(ta->ta[1].address==render.address+68 && ta->d3[0].address==render.address+72);
+    assert(!backend_free_device(f,target.kernel_mem));
+    memset(&request,0,sizeof(request));
+    t->device=f->session.device; t->context=ctx.context;
+    t->ccb=ccb.kernel_mem; t->offset=512; t->hw_address=transfer.address;
+    t->src_count=1; t->src[0]=ccb.sync.handle;
+    assert(!client_request(f,96,(const u32 *)t,88,reply,4) && live.issued==3);
+    assert(copy->src_count==1 && copy->status_count==1 && counter->read_pending==2);
+    assert(copy->status[0].address==transfer.address+180 && copy->status[0].value==1);
+    fail_cleanup=true;
+    assert(backend_unregister_hw(f,109,transfer.handle)==-EBUSY && bm_live==4);
+    fail_cleanup=false;
+    assert(!backend_unregister_hw(f,109,transfer.handle) && bm_live==3);
+    assert(live.cleanup_complete==1);
+    memset(&request,0,sizeof(request));
+    k->device=f->session.device; k->context=ctx.context; k->data[1]=render.address;
+    k->ccb=ccb.kernel_mem; k->first=k->last=1;
+    fail_completion=true;
+    assert(client_request(f,86,(const u32 *)k,564,reply,4)==-ETIMEDOUT && live.job_error);
+    assert(!render_available(f) && backend_disconnect(f)==-EBUSY && bm_live==3);
+    /* Fixture-only reset so ASan can account for the retained memory. */
+    fail_completion=false; live.job_error=0;
+    assert(!bridge_release(NULL,&file) && !bm_live && live.cleanup_complete==2);
+    assert(!bridge_release(NULL,&second));
+    b->stage=NULL; b->init_owner=NULL; b->stats.native_bindings=0;
+    stop(&dev);
+    empty();
+    use_native_bm=rawio=render_enabled=false;
 }
 static void client_context_lifetime(void)
 {
@@ -1486,6 +1637,7 @@ int main(void)
     }
     initializer_lifetime();
     client_context_lifetime();
+    client_live_submission();
     mmu_bridge_validation();
     device_allocation_lifetime();
     initializer_stage_lifetime();

@@ -10,6 +10,7 @@ struct gma_sgx_pending {
 
 struct gma_sgx_render_plan {
 	void *shared, *list;
+	struct gma_sgx_device_allocation *hw;
 	union {
 		struct sgx545_ta_shared ta;
 		struct sgx545_transfer_shared transfer;
@@ -283,7 +284,95 @@ static int render_prepare(struct gma_sgx_file *f, u32 command,
 			break;
 	if (!a || !a->bm || !a->binding.live)
 		return -ENOENT;
+	plan->hw = a;
 	return ta ? render_ta(f, input, plan) : render_transfer(f, &input->transfer, plan);
+}
+
+/* The native publisher has reserved an empty ring slot. Check the mapped
+ * counters before the first write. There must be no partial rollback once
+ * the READY bit or the new CCB write offset can be observed. */
+static int render_commit(void *opaque)
+{
+	struct gma_sgx_render_plan *plan = opaque;
+	struct gma_sgx_device_allocation *hw = plan->hw;
+	u32 i;
+
+	for (i = 0; i < plan->count; i++) {
+		struct gma_sgx_pending *p = &plan->pending[i];
+
+		if (READ_ONCE(p->mapped->read_pending) != p->read_before ||
+		    READ_ONCE(p->mapped->write_pending) != p->write_before)
+			return -EAGAIN;
+	}
+	WRITE_ONCE(hw->fence[0], 0);
+	WRITE_ONCE(hw->fence[1], 0);
+	for (i = 0; i < plan->count; i++) {
+		struct gma_sgx_pending *p = &plan->pending[i];
+
+		if (p->read_after != p->read_before)
+			WRITE_ONCE(p->mapped->read_pending, p->read_after);
+		if (p->write_after != p->write_before)
+			WRITE_ONCE(p->mapped->write_pending, p->write_after);
+	}
+	if (hw->registration == SGX545_CMD_REGISTER_RENDER) {
+		struct sgx545_ta_shared *shared = plan->shared;
+
+		if (plan->destinations.count) {
+			/* The legacy list may only have room for the active entries. */
+			u32 *words = plan->list;
+
+			words[1] = plan->destinations.count;
+			memcpy(words + 2, plan->destinations.dst,
+			       plan->destinations.count * sizeof(struct sgx545_device_sync));
+		}
+		memcpy(shared, &plan->ta, sizeof(plan->ta));
+		wmb();
+		WRITE_ONCE(shared->control, 1); /* SGXMKIF_CMDTA_CTRLFLAGS_READY */
+	} else {
+		memcpy(plan->shared, &plan->transfer, sizeof(plan->transfer));
+	}
+	wmb();
+	return 0;
+}
+
+static int render_execute(struct gma_sgx_file *f, struct gma_sgx_render_plan *plan, bool last)
+{
+	struct gma_sgx_device_allocation *hw = plan->hw;
+	struct sgx545_status32 fence = {hw->fence_address, 1};
+	struct gma_sgx_job job = {
+		.fence = hw->fence, .fence_count = 1, .commit = render_commit, .plan = plan,
+	};
+	int ret;
+
+	if (!f->live_client || !render_available(f))
+		return -EOPNOTSUPP;
+	memcpy(job.data, plan->data, sizeof(job.data));
+	if (hw->registration == SGX545_CMD_REGISTER_RENDER) {
+		struct sgx545_ta_shared *ta = &plan->ta;
+
+		if (ta->ta_count >= ARRAY_SIZE(ta->ta) || (last && ta->d3_count >= ARRAY_SIZE(ta->d3)))
+			return -ENOSPC;
+		job.type = GMA_SGX_JOB_TA;
+		ta->ta[ta->ta_count++] = fence;
+		if (last) {
+			fence.address += sizeof(u32);
+			ta->d3[ta->d3_count++] = fence;
+			job.fence_count = 2;
+		}
+	} else {
+		struct sgx545_transfer_shared *transfer = &plan->transfer;
+
+		if (transfer->status_count >= ARRAY_SIZE(transfer->status))
+			return -ENOSPC;
+		job.type = GMA_SGX_JOB_TRANSFER;
+		transfer->status[transfer->status_count++] = fence;
+	}
+	ret = gma_sgx_live_execute(f->bridge->stage->live, &job);
+	if (job.sequence)
+		hw->submitted = true;
+	if (!ret && job.type == GMA_SGX_JOB_TA)
+		hw->scene_limit = last ? 0 : f->bridge->next_token;
+	return ret;
 }
 
 static int backend_submit(void *ctx, u32 command, const struct sgx545_submission *input)
@@ -295,8 +384,8 @@ static int backend_submit(void *ctx, u32 command, const struct sgx545_submission
 	if (!plan)
 		return -ENOMEM;
 	ret = render_prepare(ctx, command, input, plan);
-	/* No publication until the live runtime owns a client queue and
-	 * can retire the referenced mappings after firmware completion. */
+	if (!ret)
+		ret = render_execute(ctx, plan, command == SGX545_CMD_KICK && input->kick.last);
 	kfree(plan);
-	return ret ? ret : -EOPNOTSUPP;
+	return ret;
 }

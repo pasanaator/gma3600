@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Restricted legacy-wire diagnostic transport. GPU commands are not exposed. */
+/* Legacy-wire transport. Live commands require a trusted raw-I/O client. */
+#include <linux/capability.h>
+#include <linux/security.h>
 #include <linux/compat.h>
 #include <linux/fs.h>
 #include <linux/kref.h>
@@ -108,6 +110,9 @@ struct gma_sgx_device_allocation {
 	void *bm;
 	u32 token, flags, alignment;
 	u32 registration;
+	u32 *fence;
+	u32 fence_address, scene_limit;
+	bool submitted;
 	struct gma_sgx_device_allocation *sync;
 };
 struct device_visit_context {
@@ -130,7 +135,7 @@ struct gma_sgx_file {
 	PVRSRV_PER_PROCESS_DATA client;
 	IMG_HANDLE memory_context;
 	u32 context_token, client_heap_count;
-	bool counted, closed;
+	bool counted, closed, live_client;
 	IMG_HANDLE heap_handles[SGX545_MAX_HEAPS];
 	struct sgx545_init_info_out init_info;
 	u32 heap_count;
@@ -168,6 +173,25 @@ static int new_token(struct gma_sgx_bridge *b, u32 *token)
 	return 0;
 }
 
+/* A client connects on its own descriptor after the initializer has exited.
+ * The legacy command streams are trusted raw GPU programs. Never delegate
+ * this descriptor to desktop applications or accept direct untrusted jobs. */
+static bool render_available(struct gma_sgx_file *f)
+{
+	struct gma_sgx_bridge *b = f->bridge;
+	struct gma_sgx_stage *s = b->stage;
+	struct gma_sgx_live *l = s ? s->live : NULL;
+
+	return b->online && b->native_bm && b->stats.native_bindings && gma3600_sgx_render_enabled() &&
+		s && s->parent_leased && !s->dirty && s->runtime && s->runtime_owner &&
+		s->runtime_owner != f && s->runtime_owner->closed &&
+		l && l->runtime == s->runtime && l->sealed && l->attached && !l->io_error &&
+		l->boot.state == GMA_SGX_BOOT_READY &&
+		l->info.complete && !l->info.error && !l->info.mismatches && !l->job_error &&
+		(!f->handles || f->live_client) &&
+		capable(CAP_SYS_RAWIO) && !security_locked_down(LOCKDOWN_PCI_ACCESS);
+}
+
 /* Backend calls run with bridge->lock and the DDK bridge mutex held. */
 static int backend_connect(void *ctx, u32 *token)
 {
@@ -176,6 +200,7 @@ static int backend_connect(void *ctx, u32 *token)
 
 	if (f->handles)
 		return -EIO;
+	f->live_client = render_available(f);
 	ret = new_token(f->bridge, token);
 	if (ret)
 		return ret;
@@ -413,7 +438,8 @@ static int backend_create_context(void *ctx, struct sgx545_context_out *out)
 
 	if (!b->native_bm)
 		return -EOPNOTSUPP;
-	if (b->init_owner || b->stage)
+	if ((b->init_owner || b->stage) &&
+	    (!f->live_client || !render_available(f) || (b->client_contexts && !f->memory_context)))
 		return -EBUSY;
 	if (f->info_dirty)
 		return -EIO;
@@ -526,9 +552,15 @@ static int backend_free_device(void *context, u32 token)
 {
 	struct gma_sgx_file *f = context;
 	struct gma_sgx_device_allocation **slot = device_slot(f, token);
+	struct gma_sgx_device_allocation *hw;
 	int ret;
 
 	if (!*slot) return -ENOENT;
+	/* A split scene may still reference any buffer existing at its last TA.
+	 * Newer, unpublished allocations can still be rolled back on EFAULT. */
+	for (hw = f->hw_contexts; hw; hw = hw->next)
+		if (token <= hw->scene_limit)
+			return -EBUSY;
 	if ((*slot)->sync) {
 		ret = device_free_owned(f->bridge, f, &(*slot)->sync);
 		if (ret) {
@@ -684,14 +716,31 @@ static int backend_unregister_hw(void *ctx, u32 registration, u32 token)
 		slot = &(*slot)->next;
 	if (!*slot || (*slot)->registration != registration)
 		return -ENOENT;
+	if ((*slot)->submitted) {
+		struct gma_sgx_job clean = {
+			.type = registration == SGX545_CMD_REGISTER_RENDER ?
+				GMA_SGX_JOB_CLEAN_RENDER : GMA_SGX_JOB_CLEAN_TRANSFER,
+			.data = {0, (*slot)->binding.address},
+		};
+
+		/* Even a forced close cannot skip firmware retirement. A lost
+		 * device or timeout keeps this file and all its mappings pinned. */
+		if (!f->live_client || !f->bridge->online || !f->bridge->stage)
+			return -EBUSY;
+		ret = gma_sgx_live_execute(f->bridge->stage->live, &clean);
+		if (ret)
+			return ret;
+		(*slot)->submitted = false;
+		(*slot)->scene_limit = 0;
+	}
 	ret = device_free_owned(f->bridge, &f->hw_contexts, slot);
 	if (ret)
 		f->info_dirty = true;
 	return ret;
 }
 
-/* These private context images have never been submitted. Once submission is
- * supported, retiring an image will also require firmware cleanup completion. */
+/* Reserve two private status words after the context image in the same
+ * EDM-protected page. Neither the image nor the words have a CPU mmap token. */
 static int backend_register_hw(void *ctx, u32 command, const void *image, u32 bytes,
 			       u32 pd_offset, struct sgx545_hw_context_out *out)
 {
@@ -715,14 +764,14 @@ static int backend_register_hw(void *ctx, u32 command, const void *image, u32 by
 	if (i == f->client_heap_count)
 		return -ENOENT;
 	ret = backend_alloc_device(f, f->init_info.heaps[i].handle, SGX545_INTEL_INIT_FLAGS,
-				   bytes, 4096, &buffer);
+				   bytes + 2 * sizeof(u32), 4096, &buffer);
 	if (ret)
 		return ret;
 	slot = device_slot(f, buffer.kernel_mem);
 	allocation = *slot;
 	ret = gma_sgx_buffer_describe(f->bridge->buffers, f, buffer.kernel_mem, &linear, &size);
-	if (!ret && (!allocation || !linear || size != bytes || size < sizeof(pd) ||
-		     pd_offset > size - sizeof(pd)))
+	if (!ret && (!allocation || !linear || size != bytes + 2 * sizeof(u32) ||
+		     bytes < sizeof(pd) || (bytes & 3) || pd_offset > bytes - sizeof(pd)))
 		ret = -EIO;
 	/* Remove the backing from the file's mmap/free namespace before writing
 	 * the page directory word. Even a guessed context ID cannot map it. */
@@ -733,6 +782,8 @@ static int backend_register_hw(void *ctx, u32 command, const void *image, u32 by
 		return backend_free_device(f, buffer.kernel_mem) ? -EIO : ret;
 	*slot = allocation->next;
 	allocation->registration = command;
+	allocation->fence = (u32 *)((unsigned char *)linear + bytes);
+	allocation->fence_address = allocation->binding.address + bytes;
 	allocation->next = f->hw_contexts;
 	f->hw_contexts = allocation;
 	memcpy(linear, image, bytes);
@@ -1322,6 +1373,13 @@ static int backend_disconnect(void *ctx)
 	struct gma_sgx_file *f = ctx;
 	int ret;
 
+	if (f->live_client && f->memory_context) {
+		struct gma_sgx_stage *s = f->bridge->stage;
+
+		if (!f->bridge->online || !s || !s->live || s->live->job_error ||
+		    s->live->boot.state != GMA_SGX_BOOT_READY)
+			return -EBUSY;
+	}
 	if (f->bridge->stage && f->bridge->stage->runtime_owner == f) {
 		ret = stage_abort(f->bridge);
 		if (ret) return ret;
@@ -1653,6 +1711,15 @@ out:
 	return ret;
 }
 
+static bool bridge_services_blocked(struct gma_sgx_file *f, u32 command)
+{
+	struct gma_sgx_bridge *b = f->bridge;
+
+	if (b->stage && b->stage->live && b->stage->live->sealed)
+		return command == SGX545_CMD_INIT_CONNECT || !render_available(f);
+	return b->stats.native_bindings && command != SGX545_CMD_DISCONNECT;
+}
+
 static long bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct gma_sgx_file *f = file->private_data;
@@ -1727,9 +1794,7 @@ static long bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	mutex_lock(&b->lock);
 	if (!b->online) {
 		ret = -ENODEV;
-	} else if (b->stage && b->stage->live && b->stage->live->sealed) {
-		ret = -EBUSY; /* Retained live owner never reaches legacy teardown. */
-	} else if (b->stats.native_bindings && (request.bridge_id & 255) != SGX545_CMD_DISCONNECT) {
+	} else if (bridge_services_blocked(f, request.bridge_id & 255)) {
 		ret = -EBUSY;
 	} else {
 		LinuxLockMutexNested(&gPVRSRVLock, PVRSRV_LOCK_CLASS_BRIDGE);
@@ -1753,7 +1818,7 @@ static int bridge_mmap(struct file *file, struct vm_area_struct *vma)
 	 * Return a retryable error instead of blocking the fault's mmap read lock. */
 	if (!mutex_trylock(&b->lock)) return -EAGAIN;
 	if (!b->online) ret = -ENODEV;
-	else if (b->stats.native_bindings) ret = -EBUSY;
+	else if (b->stats.native_bindings && (!f->live_client || !render_available(f))) ret = -EBUSY;
 	else ret = gma_sgx_buffer_mmap(b->buffers, f, vma);
 	mutex_unlock(&b->lock);
 	return ret;
@@ -1862,6 +1927,19 @@ void gma3600_sgx_bridge_stats(struct gma_sgx_bridge *b, struct gma_sgx_bridge_st
 
 	mutex_lock(&b->lock);
 	*stats = b->stats;
+	if (b->stage && b->stage->live) {
+		struct gma_sgx_live *l = b->stage->live;
+
+		stats->issued = l->issued;
+		stats->ta_complete = l->ta_complete;
+		stats->render_complete = l->render_complete;
+		stats->transfer_complete = l->transfer_complete;
+		stats->cleanup_complete = l->cleanup_complete;
+		stats->job_error = l->job_error;
+		stats->live.state = l->boot.state;
+		stats->live.bif_status = l->bif_status;
+		stats->live.bif_fault = l->bif_fault;
+	}
 	gma_sgx_buffers_stats(b->buffers, &buffers);
 	stats->buffers = buffers.buffers;
 	stats->buffer_pages = buffers.pages;

@@ -6,7 +6,7 @@ opt-in auxiliary child provides SGX545 identification without a second PCI owner
 The user confirmed raw ID `01150000` and revision `0001000d` (1.0.13) while
 preserving the prior display behavior. The implementation includes parent-owned
 interrupt routing, verified with host tests but not hardware SGX interrupt delivery.
-Hardware rendering is not enabled. See the
+Hardware rendering remains unverified and disabled by default. See the
 [implementation and Atom test instructions](../experimental/sgx545/README.md).
 The [CPU-side services checkpoint](SGX545-SERVICES-TESTING.md) passed on the Atom,
 including zero tracked pages after cleanup and zero blocked register accesses.
@@ -191,13 +191,12 @@ DMA, power/IRQ integration and rendering remain unfinished.
 No DRM rendering interface is exposed yet.
 
 With `native_bm=1`, the restricted bridge supports Intel i386 commands 3–5
-for client device-memory contexts and heap queries before firmware boot. Each
+for client device-memory contexts and heap queries. Each
 open file gets its own native BM context and resource list. Repeated creates
 on the same file share one context until the last destroy. Command 6 can
 allocate from client heaps with or without `NO_SYNCOBJ`. Free allocations before the
-last destroy. Close and detach retire mappings before releasing the context.
-The initializer requires exclusive access and the sealed boot owner blocks
-client operations. These paths currently support CPU-side development only.
+last destroy. The initializer requires exclusive access. Before firmware
+boot the bridge permits CPU preparation only.
 
 Synchronized client allocations own a zeroed 24-byte Intel 1.7 counter
 record in the native sync heap. The i386 reply embeds its mapping token,
@@ -211,9 +210,7 @@ registration pairs (103/105 and 109/110). The bridge copies each image
 once, checks the captured 68 or 180 byte size and page-directory field
 bounds, and writes the native client page directory into a private kernel
 data heap allocation. Its handle is scoped to the file and context type.
-Only the GPU virtual address and opaque handle are returned. The current
-unregister and close paths require that the context has never executed.
-Submission will need completion tracking and firmware cleanup before retirement.
+Only the GPU virtual address and opaque handle are returned.
 
 The initializer ABI audit also measures the CPU-side render bridge requests for
 context registration and release, TA kicks, and transfer submission. Inspect
@@ -224,17 +221,36 @@ file's context, buffer extents, writable status addresses and sync handles,
 and computes pending counters in private memory. The shared firmware
 records are 480 bytes for TA and 220 bytes for transfer. Transfer currently
 supports one distinct destination and single-pass synchronization.
-Valid requests return `-EOPNOTSUPP` without modifying mapped memory.
-Publishing to the live queue, verifying completion, and retiring referenced
-objects after firmware cleanup are still required.
 
-The fixed firmware identity query uses a serialized 256-slot kernel command
+## Trusted client submission
+
+Services 0.22.0 add a default-off `render` parameter for development.
+The kernel checks the loaded firmware identity and structure sizes, the
+sealed boot lease and the closure of the initializer descriptor before
+admitting a separate client. Only one live client memory context is allowed.
+The bridge requires `CAP_SYS_RAWIO` and honors kernel PCI lockdown. The
+opaque GPU instruction streams are trusted. Keep the device root-only and
+never pass its descriptor or an arbitrary command interface to an application.
+
+The fixed firmware identity query and client jobs use a serialized 256-slot kernel command
 ring. The host tracks a 64-bit publication sequence across wraps and checks
 the firmware read index against the write index and event kicker. Consumption
 only establishes that firmware has taken the packet. It cannot authorize
-freeing a render buffer. The native source tests exercise TA, transfer and
-cleanup packet bookkeeping in RAM. The identity query is still the only
-live caller.
+freeing a render buffer.
+
+The driver appends its own status writes to the Intel shared records. It
+reserves two words after each private context image. A TA kick waits for
+tile completion, a final kick also waits for 3D completion, and a transfer
+waits for its transfer status. The driver rejects jobs without room for
+these status writes. Buffers remain pinned across a split scene. Unregister
+and close require a firmware cleanup acknowledgement for each submitted
+context. A timeout, device loss or GPU fault after publication retains the
+client mappings and stops further submissions until reboot.
+
+The auxiliary device's `render_stats` attribute reports cumulative issued
+jobs and completed TA, final 3D, transfer and cleanup jobs. A change in
+`render_complete` during a workload is one part of verifying GPU execution.
+Host tests use simulated completion and do not establish hardware rendering.
 
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop

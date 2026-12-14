@@ -191,9 +191,12 @@ int gma3600_sgx_mmu_checkpoint(void *native_heap, __u32 *capacity, __u32 *tables
 	return -EOPNOTSUPP;
 #else
 	MMU_HEAP *heap = native_heap;
+	/* Native BM also wraps private client heaps. The separate offline
+	 * bind/exercise paths remain restricted to initializer shared heaps. */
 	if (!heap || heap->ui32DataPageSize != 4096 || heap->ui32PDShift != 22 ||
 	    heap->psDevArena->psDeviceMemoryHeapInfo->psLocalDevMemArena ||
 	    (heap->psDevArena->DevMemHeapType != DEVICE_MEMORY_HEAP_SHARED &&
+	     heap->psDevArena->DevMemHeapType != DEVICE_MEMORY_HEAP_PERCONTEXT &&
 	     heap->psDevArena->DevMemHeapType != DEVICE_MEMORY_HEAP_SHARED_EXPORTED)) return -EOPNOTSUPP;
 	*capacity = heap->ui32PTETotalUsable; *tables = gma_mmu_table_count(heap);
 	return 0;

@@ -16,6 +16,8 @@ struct gma_sgx_bridge_stats {
 	struct sgx545_live_boot live;
 	u32 live_phase;
 	struct gma_sgx_firmware_info info;
+	u64 issued, ta_complete, render_complete, transfer_complete, cleanup_complete;
+	int job_error;
 };
 /* Internal CPU lease; only the explicit live provider may seal it. Sealing makes
  * release fail until reboot; the stage and common DDK must then stay owned. */
@@ -25,6 +27,7 @@ int gma3600_sgx_owner_seal(void *identity);
 int gma3600_sgx_owner_hardware(void *identity, void **registers);
 bool gma3600_sgx_firmware_boot_enabled(void);
 bool gma3600_sgx_firmware_info_enabled(void);
+bool gma3600_sgx_render_enabled(void);
 bool gma3600_sgx_native_bm_enabled(void);
 int gma3600_sgx_bridge_register(struct device *dev, struct gma_sgx_bridge **result);
 void gma3600_sgx_bridge_stats(struct gma_sgx_bridge *bridge,

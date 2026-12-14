@@ -21,7 +21,7 @@ def main():
     code += extract_function(init, "static void wire_roles(")
     code += extract_function(init, "int gma_sgx_init_tokens(")
     for signature in (
-        "static int new_token(", "static int backend_connect(",
+        "static int new_token(", "static bool render_available(", "static int backend_connect(",
         "static int backend_init_connect(", "static int backend_init_abort(",
         "static int backend_release_init_info(", "static int cache_heaps(", "static int backend_init_info(",
         "static int backend_destroy_context(", "static int backend_create_context(", "static int backend_heap_info(",
@@ -37,7 +37,7 @@ def main():
         "static int backend_disconnect(", "static void bridge_free(struct kref *ref)\n{",
         "static void bridge_file_free(", "static int bridge_open(",
         "static int bridge_release(", "static void bridge_stop(",
-        "static int bridge_mmap(",
+        "static bool bridge_services_blocked(", "static int bridge_mmap(",
         "int gma3600_sgx_bridge_register(",
         "static int bridge_mmu_visit(", "static int bridge_mmu_check(",
     ):

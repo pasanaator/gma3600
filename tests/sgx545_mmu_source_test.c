@@ -264,6 +264,31 @@ int main(void)
     unsigned capacity = heap.ui32PTETotalUsable;
     device.pvMMUContextList = &context; arena.heap = &heap;
 
+    /* BM's native WrapMemory path takes a checkpoint, allocates a VA,
+     * maps scatter pages, verifies them, then checks retirement on free. */
+    {
+        IMG_DEV_VIRTADDR va;
+        IMG_SIZE_T actual = 0;
+        IMG_SYS_PHYADDR scatter[4];
+        unsigned before, tables;
+        struct gma_sgx_mmu_binding view = {0};
+        arena_desc.DevMemHeapType = DEVICE_MEMORY_HEAP_KERNEL;
+        assert(gma3600_sgx_mmu_checkpoint(&heap, &before, &tables) == -EOPNOTSUPP);
+        arena_desc.DevMemHeapType = DEVICE_MEMORY_HEAP_PERCONTEXT;
+        assert(gma3600_sgx_mmu_bind(&heap, physical, 4, 4096, &view) == -EOPNOTSUPP);
+        assert(!gma3600_sgx_mmu_checkpoint(&heap, &before, &tables) && !tables);
+        for (i = 0; i < 4; i++) scatter[i].uiAddr = physical[i];
+        assert(MMU_Alloc(&heap, 16384, &actual, 0, 4096, &va) && actual == 16384);
+        MMU_MapScatter(&heap, va, scatter, 16384, PVRSRV_MEM_READ | PVRSRV_MEM_WRITE, IMG_NULL);
+        view = (struct gma_sgx_mmu_binding){&heap, va.uiAddr, 16384, 4, 1, 0, 3};
+        assert(!gma3600_sgx_mmu_verify(&view, physical, 4, &tables) && tables == 1);
+        assert(gma3600_sgx_mmu_retired(&heap, va.uiAddr, 16384, before, &tables) == -EUCLEAN);
+        MMU_Free(&heap, va, 16384);
+        assert(!gma3600_sgx_mmu_retired(&heap, va.uiAddr, 16384, before, &tables) && !tables);
+        assert(!pt_metadata && !pt_pages && !reservations && heap.ui32PTETotalUsable == capacity);
+        arena_desc.DevMemHeapType = DEVICE_MEMORY_HEAP_SHARED_EXPORTED;
+    }
+
     assert(gma3600_sgx_mmu_exercise(&heap, physical, 3, 0, &out) == -EINVAL);
     assert(gma3600_sgx_mmu_exercise(&heap, physical, 4, 2, &out) == -EINVAL);
     for (iteration = 0; iteration < 3; iteration++) {

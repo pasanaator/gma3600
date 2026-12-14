@@ -35,18 +35,22 @@ static bool bridge;
 static bool native_bm;
 static bool firmware_boot;
 static bool firmware_info;
+static bool render;
 module_param(prepare, bool, 0444);
 module_param(bridge, bool, 0444);
 module_param(native_bm, bool, 0444);
 module_param(firmware_boot, bool, 0444);
 module_param(firmware_info, bool, 0444);
+module_param(render, bool, 0444);
+MODULE_PARM_DESC(render, "Experimental trusted SGX client after verified firmware query (requires CAP_SYS_RAWIO, default off)");
+bool gma3600_sgx_render_enabled(void) { return render; }
 MODULE_PARM_DESC(firmware_info, "After explicit live boot, issue one fixed GETMISCINFO request; retain until reboot (default off)");
 bool gma3600_sgx_firmware_info_enabled(void) { return firmware_info; }
 MODULE_PARM_DESC(firmware_boot, "Permit the explicit one-shot firmware ioctl; sealed attempts require reboot (default off)");
 bool gma3600_sgx_firmware_boot_enabled(void) { return firmware_boot; }
 bool gma3600_sgx_native_bm_enabled(void) { return native_bm; }
 MODULE_PARM_DESC(native_bm, "Use retained native BM objects for device allocations (requires bridge=1)");
-MODULE_PARM_DESC(prepare, "Prepare CPU-side SGX services only; GPU execution stays disabled");
+MODULE_PARM_DESC(prepare, "Prepare CPU-side SGX services. Live operations require separate opt-ins");
 MODULE_PARM_DESC(bridge, "Expose the restricted i386 bridge diagnostic device (requires prepare=1)");
 
 struct gma_sgx_prepared {
@@ -240,7 +244,24 @@ static ssize_t firmware_info_show(struct device *dev, struct device_attribute *a
 	return n; /* Cached data only. No queue or MMIO operation on read. */
 }
 static DEVICE_ATTR_RO(firmware_info);
-static struct attribute *prepare_attrs[] = { &dev_attr_services.attr, &dev_attr_firmware_info.attr, NULL };
+static ssize_t render_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct gma_sgx_prepared *ctx = dev_get_drvdata(dev);
+	struct gma_sgx_bridge_stats stats = {0};
+
+	if (!ctx)
+		return sysfs_emit(buf, "state=offline\n");
+	if (ctx->bridge)
+		gma3600_sgx_bridge_stats(ctx->bridge, &stats);
+	return sysfs_emit(buf,
+		"enabled=%u issued=%llu ta_complete=%llu render_complete=%llu transfer_complete=%llu cleanup_complete=%llu error=%d\n",
+		render, stats.issued, stats.ta_complete, stats.render_complete,
+		stats.transfer_complete, stats.cleanup_complete, stats.job_error);
+}
+static DEVICE_ATTR_RO(render_stats);
+static struct attribute *prepare_attrs[] = {
+	&dev_attr_services.attr, &dev_attr_firmware_info.attr, &dev_attr_render_stats.attr, NULL
+};
 ATTRIBUTE_GROUPS(prepare);
 
 static int gma_sgx_prepare_probe(struct auxiliary_device *adev,
@@ -344,4 +365,4 @@ module_init(gma_sgx_init);
 module_exit(gma_sgx_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("SGX545 CPU services and opt-in polling firmware diagnostics; no rendering");
-MODULE_VERSION("0.21.0");
+MODULE_VERSION("0.22.0");

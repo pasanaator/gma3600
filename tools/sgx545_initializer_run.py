@@ -55,8 +55,8 @@ def check_capture_target(sysroot=Path("/sys"), architecture=None, uid=None, firm
         raise ValueError("PCI display parent must be gma3600")
     host = (sysroot / "module/gma3600/version").read_text().strip()
     child = (sysroot / "module/gma3600_sgx_services/version").read_text().strip()
-    if host != "1.0.4-sgx-host3" or child not in ("0.20.0", "0.21.0"):
-        raise ValueError("Capture currently requires host3 and services 0.20.0 or 0.21.0")
+    if host != "1.0.4-sgx-host3" or child not in ("0.20.0", "0.21.0", "0.22.0"):
+        raise ValueError("Capture requires host3 and services 0.20.0, 0.21.0 or 0.22.0")
     if firmware_boot:
         flag = sysroot / "module/gma3600_sgx_services/parameters/firmware_boot"
         if flag.read_text().strip() not in ("Y", "1"):

@@ -5,13 +5,12 @@
 VGA responsiveness during that boot was not checked. Services **0.20.0** add
 an opt-in [fixed firmware identity/ABI-size query](../../docs/SGX545-FIRMWARE-INFO.md)
 after boot, using the existing private transport **0.11.0**. That new query is
-not yet hardware tested. Rendering remains disabled and resources stay pinned
-until reboot after sealing.
+not yet hardware tested. Resources stay pinned until reboot after sealing.
 
-Services **0.21.0** add [client contexts, sync buffers and render request
-translation](../../docs/SGX545-ACCELERATION.md). These run before boot in
-host tests. The bridge checks and prepares Intel 1.7 TA and transfer records
-in private memory. It still rejects submission to the live firmware.
+Services **0.22.0** add [opt-in submission, completion and firmware
+cleanup](../../docs/SGX545-ACCELERATION.md#trusted-client-submission).
+The default configuration leaves rendering disabled. Only host simulations
+have exercised client submission. The accelerated desktop is still in development.
 Earlier checkpoint details follow.
 
 
