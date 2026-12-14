@@ -62,6 +62,13 @@ struct sgx545_bridge_request {
 #define SGX545_CMD_FREE_SHARED      64U
 #define SGX545_CMD_INIT_DISCONNECT  68U
 #define SGX545_CMD_INIT_INFO        98U
+#define SGX545_CMD_REGISTER_RENDER     103U
+#define SGX545_CMD_UNREGISTER_RENDER   105U
+#define SGX545_CMD_REGISTER_TRANSFER   109U
+#define SGX545_CMD_UNREGISTER_TRANSFER 110U
+/* Intel 20120717 structure sizes from the D2500HN initializer vector. */
+#define SGX545_RENDER_CONTEXT_BYTES   68U
+#define SGX545_TRANSFER_CONTEXT_BYTES 180U
 #define SGX545_MAX_DEVICES          16U
 #define SGX545_DEVICE_TYPE_UNKNOWN  0U
 #define SGX545_DEVICE_TYPE          7U
@@ -142,6 +149,9 @@ struct sgx545_heap_info_out {
 struct sgx545_context_out {
 	__u32 error, context, count;
 	struct sgx545_heap32 heaps[SGX545_MAX_HEAPS];
+};
+struct sgx545_hw_context_out {
+	__u32 error, handle, address;
 };
 struct sgx545_init_info_out {
 	__u32 error, page_directory;
@@ -311,6 +321,9 @@ struct sgx545_bridge_ops {
 	int (*create_context)(void *ctx, struct sgx545_context_out *out);
 	int (*heap_info)(void *ctx, struct sgx545_heap_info_out *out);
 	int (*destroy_context)(void *ctx);
+	int (*register_hw)(void *ctx, __u32 command, const void *image, __u32 bytes,
+		__u32 pd_offset, struct sgx545_hw_context_out *out);
+	int (*unregister_hw)(void *ctx, __u32 registration, __u32 handle);
 };
 
 /* Backend: zero=success, positive=DDK error, negative=Linux errno.

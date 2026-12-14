@@ -20,6 +20,7 @@
 #include "sgx_bridge.h"
 #include "sgxinfo.h"
 #include "sgxinfokm.h"
+#include "sgxmmu.h"
 #include "sgx_bridge_km.h"
 #include "power.h"
 #include "sgx545_abi.h"
@@ -60,6 +61,7 @@ static_assert(_IOC_NR(PVRSRV_BRIDGE_INITSRV_DISCONNECT) == SGX545_CMD_INIT_DISCO
 static_assert(_IOC_NR(PVRSRV_BRIDGE_SGXINFO_FOR_SRVINIT) == SGX545_CMD_INIT_INFO);
 static_assert(PVRSRV_MAX_CLIENT_HEAPS == SGX545_MAX_HEAPS);
 static_assert(sizeof(IMG_DEV_PHYADDR) == 4);
+static_assert(SGX_MMU_PTE_ADDR_ALIGNSHIFT == 0);
 static_assert(sizeof(PVRSRV_HEAP_INFO) == 32);
 static_assert(sizeof(struct sgx545_heap32) == 24);
 static_assert(sizeof(struct sgx545_init_info_out) == 776);
@@ -104,6 +106,7 @@ struct gma_sgx_device_allocation {
 	BM_HEAP *native_heap;
 	void *bm;
 	u32 token, flags, alignment;
+	u32 registration;
 };
 struct device_visit_context {
 	struct gma_sgx_device_allocation *allocation;
@@ -131,6 +134,7 @@ struct gma_sgx_file {
 	u32 heap_count;
 	bool info_ready, info_dirty;
 	struct gma_sgx_device_allocation *device_allocations;
+	struct gma_sgx_device_allocation *hw_contexts;
 };
 
 struct gma_sgx_stage {
@@ -382,7 +386,7 @@ static int backend_destroy_context(void *ctx)
 
 	if (!f->client.hResManContext)
 		return -ENOENT;
-	if (f->device_allocations)
+	if (f->device_allocations || f->hw_contexts)
 		return -EBUSY;
 	if (backend_release_init_info(f))
 		return -EIO;
@@ -609,6 +613,75 @@ static int backend_alloc_device(void *context, u32 heap_token, u32 flags, u32 by
 fail:
 	kfree(allocation);
 	return ret;
+}
+
+static int backend_unregister_hw(void *ctx, u32 registration, u32 token)
+{
+	struct gma_sgx_file *f = ctx;
+	struct gma_sgx_device_allocation **slot = &f->hw_contexts;
+	int ret;
+
+	while (*slot && (*slot)->token != token)
+		slot = &(*slot)->next;
+	if (!*slot || (*slot)->registration != registration)
+		return -ENOENT;
+	ret = device_free_owned(f->bridge, &f->hw_contexts, slot);
+	if (ret)
+		f->info_dirty = true;
+	return ret;
+}
+
+/* These private context images have never been submitted. Once submission is
+ * supported, retiring an image will also require firmware cleanup completion. */
+static int backend_register_hw(void *ctx, u32 command, const void *image, u32 bytes,
+			       u32 pd_offset, struct sgx545_hw_context_out *out)
+{
+	struct gma_sgx_file *f = ctx;
+	BM_CONTEXT *memory = f->memory_context;
+	struct sgx545_alloc_device_out buffer;
+	struct gma_sgx_device_allocation **slot, *allocation;
+	void *linear;
+	u32 size, i, pd;
+	int ret;
+
+	if (!memory || !memory->psMMUContext || !memory->psDeviceNode ||
+	    !memory->psDeviceNode->pfnMMUGetPDDevPAddr || f->info_dirty)
+		return -EIO;
+	pd = memory->psDeviceNode->pfnMMUGetPDDevPAddr(memory->psMMUContext).uiAddr;
+	if (!pd || (pd & 4095))
+		return -EIO;
+	for (i = 0; i < f->client_heap_count; i++)
+		if (f->init_info.heaps[i].id == HEAP_ID(PVRSRV_DEVICE_TYPE_SGX, SGX_KERNEL_DATA_HEAP_ID))
+			break;
+	if (i == f->client_heap_count)
+		return -ENOENT;
+	ret = backend_alloc_device(f, f->init_info.heaps[i].handle, SGX545_INTEL_INIT_FLAGS,
+				   bytes, 4096, &buffer);
+	if (ret)
+		return ret;
+	slot = device_slot(f, buffer.kernel_mem);
+	allocation = *slot;
+	ret = gma_sgx_buffer_describe(f->bridge->buffers, f, buffer.kernel_mem, &linear, &size);
+	if (!ret && (!allocation || !linear || size != bytes || size < sizeof(pd) ||
+		     pd_offset > size - sizeof(pd)))
+		ret = -EIO;
+	/* Remove the backing from the file's mmap/free namespace before writing
+	 * the page directory word. Even a guessed context ID cannot map it. */
+	if (!ret)
+		ret = gma_sgx_buffers_transfer(f->bridge->buffers, f, &f->hw_contexts,
+					       &buffer.kernel_mem, 1);
+	if (ret)
+		return backend_free_device(f, buffer.kernel_mem) ? -EIO : ret;
+	*slot = allocation->next;
+	allocation->registration = command;
+	allocation->next = f->hw_contexts;
+	f->hw_contexts = allocation;
+	memcpy(linear, image, bytes);
+	memcpy((unsigned char *)linear + pd_offset, &pd, sizeof(pd));
+	wmb();
+	out->handle = buffer.kernel_mem;
+	out->address = allocation->binding.address;
+	return 0;
 }
 
 static int stage_requirements(struct gma_sgx_file *f, struct sgx545_init_requirements *out)
@@ -1192,6 +1265,11 @@ static int backend_disconnect(void *ctx)
 	}
 	if (f->bridge->init_owner == f)
 		backend_init_abort(f, 0);
+	while (f->hw_contexts) {
+		ret = backend_unregister_hw(f, f->hw_contexts->registration, f->hw_contexts->token);
+		if (ret)
+			return ret;
+	}
 	while (f->device_allocations) {
 		ret = backend_free_device(f, f->device_allocations->token);
 		if (ret)
@@ -1282,6 +1360,7 @@ static const struct sgx545_bridge_ops bridge_ops = {
 	.alloc_device = backend_alloc_device, .free_device = backend_free_device,
 	.create_context = backend_create_context, .heap_info = backend_heap_info,
 	.destroy_context = backend_destroy_context,
+	.register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
 };
 
 static void bridge_free(struct kref *ref)

@@ -199,6 +199,15 @@ last destroy. Close and detach retire mappings before releasing the context.
 The initializer requires exclusive access and the sealed boot owner blocks
 client operations. These paths currently support CPU-side development only.
 
+Services 0.21.0 also translates the i386 render and transfer context
+registration pairs (103/105 and 109/110). The bridge copies each image
+once, checks the captured 68 or 180 byte size and page-directory field
+bounds, and writes the native client page directory into a private kernel
+data heap allocation. Its handle is scoped to the file and context type.
+Only the GPU virtual address and opaque handle are returned. The current
+unregister and close paths require that the context has never executed.
+Submission will need completion tracking and firmware cleanup before retirement.
+
 The initializer ABI audit also measures the CPU-side render bridge requests for
 context registration and release, TA kicks, and transfer submission. Inspect
 `assessment.render_bridge` in its JSON output for the original i386,

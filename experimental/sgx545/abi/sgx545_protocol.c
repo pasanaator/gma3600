@@ -37,6 +37,7 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		struct sgx545_alloc_device_out device;
 		struct sgx545_context_out context;
 		struct sgx545_heap_info_out heaps;
+		struct sgx545_hw_context_out hw;
 	} out = {0};
 	__u32 in[15] = {0}, cmd, token = 0, out_size, i;
 	int ret, copied, rollback = 0, created = 0;
@@ -58,6 +59,18 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 	case SGX545_CMD_CREATE_CONTEXT:
 		out_size = sizeof(out.context);
 		if (r->in_size != 8)
+			return -EINVAL;
+		break;
+	case SGX545_CMD_REGISTER_RENDER:
+	case SGX545_CMD_REGISTER_TRANSFER:
+		out_size = sizeof(out.hw);
+		if (r->in_size != 24)
+			return -EINVAL;
+		break;
+	case SGX545_CMD_UNREGISTER_RENDER:
+	case SGX545_CMD_UNREGISTER_TRANSFER:
+		out_size = r->out_size;
+		if (r->in_size != 16 || (out_size != 4 && out_size != 8))
 			return -EINVAL;
 		break;
 	case SGX545_CMD_DESTROY_CONTEXT:
@@ -280,6 +293,41 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		if (ret < 0) return ret;
 		out.released.error = ret;
 		break;
+	case SGX545_CMD_REGISTER_RENDER:
+	case SGX545_CMD_REGISTER_TRANSFER: {
+		unsigned char image[SGX545_TRANSFER_CONTEXT_BYTES];
+		__u32 bytes = cmd == SGX545_CMD_REGISTER_RENDER ?
+			SGX545_RENDER_CONTEXT_BYTES : SGX545_TRANSFER_CONTEXT_BYTES;
+
+		if (!s->context || in[5] != s->context || !s->device || in[1] != s->device)
+			return -ENOENT;
+		if (in[3] != bytes || in[4] > bytes - sizeof(__u32))
+			return -EINVAL;
+		if (!in[2] || (__u64)in[2] + bytes > (1ULL << 32))
+			return -EFAULT;
+		ret = ops->copy_in(ctx, image, in[2], bytes);
+		if (ret)
+			return ret;
+		ret = ops->register_hw(ctx, cmd, image, bytes, in[4], &out.hw);
+		if (ret < 0)
+			return ret;
+		out.hw.error = ret;
+		created = !ret;
+		break;
+	}
+	case SGX545_CMD_UNREGISTER_RENDER:
+	case SGX545_CMD_UNREGISTER_TRANSFER:
+		if (!s->context || !s->device || in[2] != s->device)
+			return -ENOENT;
+		if (in[1] > 1)
+			return -EINVAL;
+		/* Even a forced cleanup must respect object type and ownership. */
+		ret = ops->unregister_hw(ctx, cmd == SGX545_CMD_UNREGISTER_RENDER ?
+			SGX545_CMD_REGISTER_RENDER : SGX545_CMD_REGISTER_TRANSFER, in[3]);
+		if (ret < 0)
+			return ret;
+		out.handle.error = ret;
+		break;
 	case SGX545_CMD_CREATE_CONTEXT:
 		if (s->initializer || s->init_info)
 			return -EBUSY;
@@ -363,6 +411,8 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 			rollback = ops->free_device(ctx, out.device.kernel_mem);
 		else if (cmd == SGX545_CMD_CREATE_CONTEXT)
 			rollback = ops->destroy_context(ctx);
+		else if (cmd == SGX545_CMD_REGISTER_RENDER || cmd == SGX545_CMD_REGISTER_TRANSFER)
+			rollback = ops->unregister_hw(ctx, cmd, out.hw.handle);
 		else
 			rollback = ops->release_init_info(ctx);
 	}

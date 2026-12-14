@@ -38,7 +38,10 @@ static const struct sgx545_init_command32 deinit[] = {
 	{1,0xa48,0}, {1,0x130,0}, {1,0x110,0}, {1,0,0}, {1,4,0}, {2,0,0}
 };
 static const __u32 sizes[15] = {8192,8,4,68,236,84,25612,1568,8328,53096,24,56,24,256,104};
-static const __u32 structs[13] = {688,480,1224,220,208,60,68,492,56,80,180,68,32};
+static const __u32 structs[13] = {
+	688, 480, 1224, 220, 208, 60, SGX545_RENDER_CONTEXT_BYTES, 492, 56, 80,
+	SGX545_TRANSFER_CONTEXT_BYTES, 68, 32
+};
 static const __u32 kicks[11] = {0x11d,0x103,0,0xd4,0xeb,0x13a,0x173,0x156,0,0x157,0};
 static const __u32 data[24] = {[8]=2, [10]=0x300, [11]=0x940, [12]=0xf0000000, [13]=0xf9000000};
 

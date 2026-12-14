@@ -26,6 +26,25 @@ _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_CREATE_DEVMEMCONTEXT, hDevMe
 _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_CREATE_DEVMEMCONTEXT, sHeapInfo) == 12, "context heaps");
 _Static_assert(sizeof(PVRSRV_BRIDGE_OUT_GET_DEVMEM_HEAPINFO) == sizeof(struct sgx545_heap_info_out), "heap reply");
 _Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_GET_DEVMEM_HEAPINFO, sHeapInfo) == 8, "client heaps");
+_Static_assert(PVRSRV_BRIDGE_SGX_REGISTER_HW_RENDER_CONTEXT == SGX545_COMMAND(SGX545_CMD_REGISTER_RENDER), "register render");
+_Static_assert(PVRSRV_BRIDGE_SGX_REGISTER_HW_TRANSFER_CONTEXT == SGX545_COMMAND(SGX545_CMD_REGISTER_TRANSFER), "register transfer");
+_Static_assert(PVRSRV_BRIDGE_SGX_UNREGISTER_HW_RENDER_CONTEXT == SGX545_COMMAND(SGX545_CMD_UNREGISTER_RENDER), "unregister render");
+_Static_assert(PVRSRV_BRIDGE_SGX_UNREGISTER_HW_TRANSFER_CONTEXT == SGX545_COMMAND(SGX545_CMD_UNREGISTER_TRANSFER), "unregister transfer");
+#define CHECK_CONTEXT(kind, name) \
+	_Static_assert(sizeof(PVRSRV_BRIDGE_IN_SGX_REGISTER_HW_##kind##_CONTEXT) == 24, "register size"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGX_REGISTER_HW_##kind##_CONTEXT, pHW##name##ContextCpuVAddr) == 8, "context source"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGX_REGISTER_HW_##kind##_CONTEXT, ui32HW##name##ContextSize) == 12, "image length"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGX_REGISTER_HW_##kind##_CONTEXT, ui32OffsetToPDDevPAddr) == 16, "PD field"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGX_REGISTER_HW_##kind##_CONTEXT, hDevMemContext) == 20, "context owner"); \
+	_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_SGX_REGISTER_HW_##kind##_CONTEXT) == sizeof(struct sgx545_hw_context_out), "register reply"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_SGX_REGISTER_HW_##kind##_CONTEXT, hHW##name##Context) == 4, "HW token"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_SGX_REGISTER_HW_##kind##_CONTEXT, sHW##name##ContextDevVAddr) == 8, "HW VA"); \
+	_Static_assert(sizeof(PVRSRV_BRIDGE_IN_SGX_UNREGISTER_HW_##kind##_CONTEXT) == 16, "unregister size"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGX_UNREGISTER_HW_##kind##_CONTEXT, hDevCookie) == 8, "unregister device"); \
+	_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGX_UNREGISTER_HW_##kind##_CONTEXT, hHW##name##Context) == 12, "unregister token")
+CHECK_CONTEXT(RENDER, Render);
+CHECK_CONTEXT(TRANSFER, Transfer);
+#undef CHECK_CONTEXT
 _Static_assert(PVRSRV_MEM_READ == SGX545_DEVICE_READ, "GPU read access flag");
 _Static_assert(PVRSRV_MEM_WRITE == SGX545_DEVICE_WRITE, "GPU write access flag");
 _Static_assert(PVRSRV_MEM_NO_SYNCOBJ == SGX545_DEVICE_NO_SYNC, "no sync object flag");

@@ -68,7 +68,20 @@ static int SGXGetInfoForSrvinitKM(void *device, SGX_BRIDGE_INFO_FOR_SRVINIT *inf
 { assert(device == &fake_device); *info = native_info; info_calls++; return 0; }
 typedef struct { void *pMMUHeap; } BM_HEAP;
 typedef int IMG_BOOL;
-typedef struct { void *hResManContext; BM_HEAP heap; } PVRSRV_PER_PROCESS_DATA;
+typedef struct { IMG_DEV_PHYADDR (*pfnMMUGetPDDevPAddr)(void *); } PVRSRV_DEVICE_NODE;
+typedef struct { void *psMMUContext; PVRSRV_DEVICE_NODE *psDeviceNode; } BM_CONTEXT;
+typedef struct { void *hResManContext; BM_HEAP heap; BM_CONTEXT memory; } PVRSRV_PER_PROCESS_DATA;
+#define HEAP_ID(device, heap) (((device) << 24) | (heap))
+#define PVRSRV_DEVICE_TYPE_SGX 7U
+#define SGX_KERNEL_DATA_HEAP_ID 3U
+#define wmb() ((void)0)
+static IMG_DEV_PHYADDR client_pd(void *mmu)
+{
+    assert(mmu);
+    return (IMG_DEV_PHYADDR){0x30a000};
+}
+static PVRSRV_DEVICE_NODE client_node = {client_pd};
+static BM_HEAP data_heap = {&fake_heap};
 static unsigned contexts;
 static int fail_context;
 static int PVRSRVResManConnect(void *client, void **resources)
@@ -89,12 +102,13 @@ static int PVRSRVCreateDeviceMemContextKM(void *device, PVRSRV_PER_PROCESS_DATA 
     assert(device == &fake_device && client->hResManContext == client);
     if (fail_context) return 18;
     client->heap.pMMUHeap = client;
-    *context = client;
+    client->memory = (BM_CONTEXT){client, &client_node};
+    *context = &client->memory;
     *created = 1;
     *count = 3;
     heaps[0] = (PVRSRV_HEAP_INFO){1, &client->heap, {0x4000000}, 0x2000000,
         (SGX545_HEAP_FLAGS & ~SGX545_BUFFER_MULTI) | SGX545_BUFFER_SINGLE, 0};
-    heaps[1] = (PVRSRV_HEAP_INFO){2, &fake_heap, {0xf4000000}, 0x1000000, SGX545_HEAP_FLAGS, 0};
+    heaps[1] = (PVRSRV_HEAP_INFO){0x07000003, &data_heap, {0xf4000000}, 0x1000000, SGX545_HEAP_FLAGS, 0};
     shared[1] = 1;
     heaps[2] = (PVRSRV_HEAP_INFO){3, NULL, {0xd2000000}, 0, SGX545_HEAP_FLAGS, 0};
     return 0;
@@ -369,12 +383,15 @@ static int gma_sgx_buffer_measure(struct gma_sgx_buffers *p, void *owner, u32 to
     }
     return -ENOENT;
 }
+static unsigned char hw_backing[32][SGX545_TRANSFER_CONTEXT_BYTES];
 static int gma_sgx_buffer_describe(struct gma_sgx_buffers *p, void *owner, u32 token,
     void **linear, u32 *bytes)
 {
     unsigned i;
     for (i = 0; i < 32; i++) if (p->slots[i].owner == owner && p->slots[i].token == token) {
         *linear = (void *)(uintptr_t)(0x100000000ULL + token * 0x10000ULL);
+        if (p->slots[i].bytes <= sizeof(hw_backing[i]))
+            *linear = hw_backing[i];
         *bytes = p->slots[i].bytes; return 0;
     }
     return -ENOENT;
@@ -475,8 +492,15 @@ static void attach_device(struct gma_sgx_file *f)
     assert(!PVRSRVAllocHandle(f->handles, &f->device_handle, &fake_device,
                              PVRSRV_HANDLE_TYPE_DEV_NODE, PVRSRV_HANDLE_ALLOC_FLAG_SHARED));
 }
+static unsigned char client_image[SGX545_TRANSFER_CONTEXT_BYTES];
 static int client_copy_in(void *ctx, void *dst, __u64 src, u32 bytes)
 {
+    if (src == 0x4000) {
+        assert(bytes <= sizeof(client_image));
+        memcpy(dst, client_image, bytes);
+        return 0;
+    }
+    if (src == 0x5000) return -EFAULT;
     memcpy(dst, (void *)(uintptr_t)src, bytes);
     return 0;
 }
@@ -494,6 +518,7 @@ static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32
         .create_context = backend_create_context, .destroy_context = backend_destroy_context,
         .heap_info = backend_heap_info, .alloc_device = backend_alloc_device,
         .free_device = backend_free_device, .init_connect = backend_init_connect,
+        .register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
     };
     struct sgx545_bridge_request r = {
         .param_in = (uintptr_t)input, .param_out = (uintptr_t)output,
@@ -501,6 +526,49 @@ static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32
         .bridge_id = SGX545_COMMAND(cmd), .services = f->session.services,
     };
     return sgx545_bridge_execute(&f->session, &ops, f, &r);
+}
+static void client_hw_images(struct gma_sgx_file *f, struct gma_sgx_file *other)
+{
+    struct sgx545_hw_context_out render, transfer;
+    u32 in[6] = {0, f->session.device, 0x4000, 68, 65, f->session.context};
+    u32 release[4] = {0, 1, f->session.device, 0};
+    u32 destroy[3] = {0, f->session.device, f->session.context};
+    u32 reply[2], size, pd;
+    void *linear;
+
+    memset(client_image, 0xa5, sizeof(client_image));
+    assert(client_request(f, 103, in, 24, &render, 12) == -EINVAL);
+    in[4] = 5; /* The Intel bridge permits an unaligned PD slot. */
+    assert(client_request(f, 109, in, 24, &render, 12) == -EINVAL);
+    in[2] = 0xffffffc0;
+    assert(client_request(f, 103, in, 24, &render, 12) == -EFAULT);
+    in[2] = 0x5000;
+    assert(client_request(f, 103, in, 24, &render, 12) == -EFAULT);
+    in[2] = 0x4000;
+    fail_transfer = 1;
+    assert(client_request(f, 103, in, 24, &render, 12) == -EIO && !bm_live);
+    assert(client_request(f, 103, in, 24, NULL, 12) == -EFAULT && !bm_live);
+    assert(!client_request(f, 103, in, 24, &render, 12) && render.address && render.handle);
+    assert(!gma_sgx_buffer_describe(f->bridge->buffers, &f->hw_contexts, render.handle, &linear, &size));
+    memcpy(&pd, (unsigned char *)linear + 5, sizeof(pd));
+    assert(size == 68 && pd == 0x30a000 && !memcmp(linear, client_image, 5));
+    assert(!memcmp((unsigned char *)linear + 9, client_image + 9, 59));
+    assert(gma_sgx_buffer_describe(f->bridge->buffers, f, render.handle, &linear, &size) == -ENOENT);
+    assert(backend_free_device(f, render.handle) == -ENOENT);
+    in[3] = 180;
+    in[4] = 176;
+    assert(!client_request(f, 109, in, 24, &transfer, 12) && bm_live == 2);
+    assert(transfer.handle != render.handle && transfer.address != render.address);
+    assert(client_request(f, 4, destroy, 12, reply, 8) == -EBUSY);
+    release[3] = render.handle;
+    assert(client_request(f, 110, release, 16, reply, 8) == -ENOENT);
+    release[2] = other->session.device;
+    assert(client_request(other, 105, release, 16, reply, 8) == -ENOENT);
+    release[2] = f->session.device;
+    assert(!client_request(f, 105, release, 16, reply, 8) && bm_live == 1);
+    assert(client_request(f, 105, release, 16, reply, 8) == -ENOENT);
+    release[3] = transfer.handle;
+    assert(!client_request(f, 110, release, 16, reply, 4) && !bm_live);
 }
 static void client_context_lifetime(void)
 {
@@ -550,6 +618,7 @@ static void client_context_lifetime(void)
     in[1] = other->session.device;
     assert(!client_request(other, 3, in, 8, &again, 780) && contexts == 2);
     assert(again.context != first.context && again.heaps[0].handle != first.heaps[0].handle);
+    client_hw_images(f, other);
     assert(client_request(other, 5, in, 12, &heaps, 776) == -ENOENT);
     assert(client_request(other, 4, in, 12, reply, 8) == -ENOENT);
     in[2] = first.heaps[0].handle;
@@ -574,6 +643,9 @@ static void client_context_lifetime(void)
     assert(client_request(f, 4, in, 12, reply, 8) == -ENOENT);
     in[2] = again.heaps[0].handle;
     assert(!client_request(f, 6, in, 24, &allocation, 76) && bm_live == 1);
+    u32 registration[] = {0, f->session.device, 0x4000, 68, 64, again.context};
+    struct sgx545_hw_context_out handle;
+    assert(!client_request(f, 103, registration, 24, &handle, 12) && bm_live == 2);
     assert(!bridge_release(NULL, &file) && !bm_live && contexts == 1);
     stop(&dev);
     assert(!contexts && !b->client_contexts && !b->stats.heap_handles);
