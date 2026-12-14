@@ -16,6 +16,24 @@ _Static_assert(PVRSRV_HAP_CACHETYPE_MASK == SGX545_BUFFER_CACHE_MASK, "CPU cache
 _Static_assert(PVRSRV_HAP_MULTI_PROCESS == SGX545_BUFFER_MULTI, "multi-process heap mapping attribute");
 _Static_assert(PVRSRV_HAP_SINGLE_PROCESS == SGX545_BUFFER_SINGLE, "single-process heap mapping attribute");
 _Static_assert(PVRSRV_BRIDGE_CREATE_DEVMEMCONTEXT == SGX545_COMMAND(SGX545_CMD_CREATE_CONTEXT), "create context");
+_Static_assert(PVRSRV_BRIDGE_SGX_GETCLIENTINFO == SGX545_COMMAND(SGX545_CMD_CLIENT_INFO), "client info");
+_Static_assert(PVRSRV_BRIDGE_SGX_RELEASECLIENTINFO == SGX545_COMMAND(SGX545_CMD_RELEASE_CLIENT), "release client");
+_Static_assert(PVRSRV_BRIDGE_SGX_GETINTERNALDEVINFO == SGX545_COMMAND(SGX545_CMD_INTERNAL_INFO), "internal info");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_GETCLIENTINFO) == 8, "client query");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_GETINTERNALDEVINFO) == 8, "internal query");
+_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_GETCLIENTINFO) == sizeof(struct sgx545_client_info_out), "client reply");
+_Static_assert(__builtin_offsetof(SGX_CLIENT_INFO, ui32ProcessID) == 0, "client PID");
+_Static_assert(__builtin_offsetof(SGX_CLIENT_INFO, asDevData) == 144, "client device data");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_GETCLIENTINFO, eError) == 240, "client result");
+_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_GETINTERNALDEVINFO) == sizeof(struct sgx545_internal_info_out), "internal reply");
+_Static_assert(__builtin_offsetof(SGX_INTERNAL_DEVINFO, hHostCtlKernelMemInfoHandle) == 4, "host control");
+_Static_assert(__builtin_offsetof(SGX_INTERNAL_DEVINFO, bForcePTOff) == 8, "page table flag");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_GETINTERNALDEVINFO, eError) == 12, "internal result");
+#ifdef SGX545_ORIGINAL_INTEL
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_RELEASECLIENTINFO) == 248, "Intel client release");
+#else
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_RELEASECLIENTINFO) == 8, "hybrid client release");
+#endif
 _Static_assert(PVRSRV_BRIDGE_DESTROY_DEVMEMCONTEXT == SGX545_COMMAND(SGX545_CMD_DESTROY_CONTEXT), "destroy context");
 _Static_assert(PVRSRV_BRIDGE_GET_DEVMEM_HEAPINFO == SGX545_COMMAND(SGX545_CMD_HEAP_INFO), "client heap info");
 _Static_assert(sizeof(PVRSRV_BRIDGE_IN_CREATE_DEVMEMCONTEXT) == 8, "context create payload");

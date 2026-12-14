@@ -86,6 +86,7 @@ static_assert(_IOC_SIZE(SGX545_IOCTL_BM_CHECK) == sizeof(struct sgx545_bm_check)
 static_assert(_IOC_SIZE(SGX545_IOCTL_BM_INFO) == sizeof(struct sgx545_bm_info));
 static_assert(_IOC_SIZE(SGX545_IOCTL_BOOT_OWNER) == sizeof(struct sgx545_boot_owner));
 static_assert(_IOC_SIZE(SGX545_IOCTL_LIVE_BOOT) == sizeof(struct sgx545_live_boot));
+static_assert(_IOR('G', 15, __u32) == SGX545_IOCTL_RENDER_READY);
 
 struct gma_sgx_bridge {
 	struct miscdevice misc;
@@ -218,6 +219,23 @@ static int backend_connect(void *ctx, u32 *token)
 	}
 	f->bridge->stats.connections++;
 	f->counted = true;
+	return 0;
+}
+
+static int backend_client_info(void *ctx, struct sgx545_client_info_out *client,
+			       struct sgx545_internal_info_out *internal)
+{
+	struct gma_sgx_file *f = ctx;
+	struct gma_sgx_stage *stage = f->bridge->stage;
+
+	if (!f->live_client || !render_available(f))
+		return -EACCES;
+	client->pid = task_tgid_vnr(current);
+	memcpy(client->dev_data, stage->boot_info.dev_data, sizeof(client->dev_data));
+	/* InitDevInfo sets bForcePTOff false for this profile. Hybrid has no
+	 * legacy flags. This token identifies the sealed host-control allocation
+	 * and grants no client mapping or free rights over the firmware page. */
+	internal->host_control = stage->boot_info.host_control;
 	return 0;
 }
 
@@ -1485,6 +1503,7 @@ static const struct sgx545_bridge_ops bridge_ops = {
 	.destroy_context = backend_destroy_context,
 	.register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
 	.submit = backend_submit,
+	.client_info = backend_client_info,
 };
 
 static void bridge_free(struct kref *ref)
@@ -1728,6 +1747,16 @@ static long bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	struct sgx545_bridge_request request;
 	int ret;
 
+	if (cmd == SGX545_IOCTL_RENDER_READY) {
+		u32 ready;
+
+		if (task_tgid(current) != f->owner)
+			return -EPERM;
+		mutex_lock(&b->lock);
+		ready = render_available(f);
+		mutex_unlock(&b->lock);
+		return copy_to_user((void __user *)arg, &ready, sizeof(ready)) ? -EFAULT : 0;
+	}
 	if (cmd != SGX545_IOCTL_SERVICES && cmd != SGX545_IOCTL_SERVICES_ALIAS &&
 	    cmd != SGX545_IOCTL_BUFFER_CHECK && cmd != SGX545_IOCTL_MMU_CHECK && cmd != SGX545_IOCTL_DEVICE_CHECK && cmd != SGX545_IOCTL_INIT_REQUIREMENTS &&
 	    cmd != SGX545_IOCTL_INIT_STAGE && cmd != SGX545_IOCTL_INIT_CONTROL && cmd != SGX545_IOCTL_INIT_VALIDATE && cmd != SGX545_IOCTL_INIT_CONTENT && cmd != SGX545_IOCTL_NATIVE_CYCLE && cmd != SGX545_IOCTL_NATIVE_RUNTIME && cmd != SGX545_IOCTL_BM_CHECK && cmd != SGX545_IOCTL_BM_INFO && cmd != SGX545_IOCTL_BOOT_OWNER && cmd != SGX545_IOCTL_LIVE_BOOT)

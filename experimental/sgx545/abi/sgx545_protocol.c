@@ -9,6 +9,54 @@
 #include "sgx545_abi.h"
 #include "sgx545_render.h"
 
+static int client_request_info(struct sgx545_session *s, const struct sgx545_bridge_ops *ops,
+	void *ctx, const struct sgx545_bridge_request *r, __u32 cmd)
+{
+	struct sgx545_client_info_out client = {0};
+	struct sgx545_internal_info_out internal = {0};
+	struct sgx545_handle_out reply = {0};
+	__u32 in[2];
+	int ret;
+
+	if (!ops->client_info)
+		return -EOPNOTSUPP;
+	if (!s->services || s->services != r->services || !s->device || s->initializer)
+		return -ENOENT;
+	if (cmd == SGX545_CMD_RELEASE_CLIENT) {
+		/* Intel appends a copy of SGX_CLIENT_INFO. Ignore every field. */
+		if ((r->in_size != 248 && r->in_size != 8) || (r->out_size != 8 && r->out_size != 4))
+			return -EINVAL;
+	} else if (r->in_size != 8 ||
+		   r->out_size != (cmd == SGX545_CMD_CLIENT_INFO ? sizeof(client) : sizeof(internal))) {
+		return -EINVAL;
+	}
+	ret = ops->copy_in(ctx, in, r->param_in, sizeof(in));
+	if (ret)
+		return ret;
+	if (in[1] != s->device)
+		return -ENOENT;
+	if (cmd == SGX545_CMD_RELEASE_CLIENT) {
+		if (!s->client_refs)
+			return -ENOENT;
+		s->client_refs--;
+		return ops->copy_out(ctx, r->param_out, &reply, r->out_size);
+	}
+	if (cmd == SGX545_CMD_CLIENT_INFO && s->client_refs == ~0U)
+		return -EOVERFLOW;
+	ret = ops->client_info(ctx, &client, &internal);
+	if (ret < 0)
+		return ret;
+	if (cmd == SGX545_CMD_INTERNAL_INFO) {
+		internal.error = ret;
+		return ops->copy_out(ctx, r->param_out, &internal, sizeof(internal));
+	}
+	client.error = ret;
+	ret = ops->copy_out(ctx, r->param_out, &client, sizeof(client));
+	if (!ret && !client.error)
+		s->client_refs++;
+	return ret;
+}
+
 static int submit_request(const struct sgx545_session *s, const struct sgx545_bridge_ops *ops,
 	void *ctx, const struct sgx545_bridge_request *r, __u32 cmd)
 {
@@ -99,6 +147,10 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		return -EINVAL;
 	cmd = r->bridge_id & 0xffU;
 	switch (cmd) {
+	case SGX545_CMD_CLIENT_INFO:
+	case SGX545_CMD_RELEASE_CLIENT:
+	case SGX545_CMD_INTERNAL_INFO:
+		return client_request_info(s, ops, ctx, r, cmd);
 	case SGX545_CMD_KICK:
 	case SGX545_CMD_TRANSFER:
 		return submit_request(s, ops, ctx, r, cmd);

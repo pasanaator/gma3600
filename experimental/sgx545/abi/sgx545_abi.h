@@ -44,6 +44,7 @@ struct sgx545_bridge_request {
  */
 #define SGX545_IOCTL_SERVICES       0xc01c6440U
 #define SGX545_IOCTL_SERVICES_ALIAS 0xc01c6452U
+#define SGX545_IOCTL_RENDER_READY   0x8004470fU
 #define SGX545_COMMAND_BASE         0xc01c6700U
 #define SGX545_COMMAND(number)      (SGX545_COMMAND_BASE | (number))
 #define SGX545_CMD_ENUMERATE        0U
@@ -61,6 +62,9 @@ struct sgx545_bridge_request {
 #define SGX545_CMD_ALLOC_SHARED     63U
 #define SGX545_CMD_FREE_SHARED      64U
 #define SGX545_CMD_INIT_DISCONNECT  68U
+#define SGX545_CMD_CLIENT_INFO      83U
+#define SGX545_CMD_RELEASE_CLIENT   84U
+#define SGX545_CMD_INTERNAL_INFO    85U
 #define SGX545_CMD_INIT_INFO        98U
 #define SGX545_CMD_REGISTER_RENDER     103U
 #define SGX545_CMD_UNREGISTER_RENDER   105U
@@ -181,6 +185,15 @@ struct sgx545_alloc_device_out {
 };
 struct sgx545_map_info_out { __u32 error, offset, byte_offset, real_size, user_address; };
 struct sgx545_release_map_out { __u32 error, unmap, user_address, real_size; };
+
+/* The 1.7 getters put eError at the end. pvProcess and the embedded
+ * miscellaneous-info record are unused and must never leak host pointers. */
+struct sgx545_client_info_out {
+	__u32 pid, process, misc[34], dev_data[24], error;
+};
+struct sgx545_internal_info_out {
+	__u32 flags, host_control, force_pt_off, error;
+};
 
 /* Audited Intel 20120717 release initializer layout: i386, SGX545, HWPERF,
  * recovery, no PDUMP/debug. This is a wire model only; command 99 is disabled.
@@ -303,6 +316,7 @@ struct sgx545_session {
 	__u32 services, device, device_index, device_type;
 	__u32 initializer, init_info;
 	__u32 context, context_refs;
+	__u32 client_refs;
 };
 struct sgx545_submission;
 struct sgx545_bridge_ops {
@@ -334,6 +348,8 @@ struct sgx545_bridge_ops {
 		__u32 pd_offset, struct sgx545_hw_context_out *out);
 	int (*unregister_hw)(void *ctx, __u32 registration, __u32 handle);
 	int (*submit)(void *ctx, __u32 command, const struct sgx545_submission *input);
+	int (*client_info)(void *ctx, struct sgx545_client_info_out *client,
+			   struct sgx545_internal_info_out *internal);
 };
 
 /* Backend: zero=success, positive=DDK error, negative=Linux errno.

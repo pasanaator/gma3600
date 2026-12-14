@@ -252,6 +252,16 @@ jobs and completed TA, final 3D, transfer and cleanup jobs. A change in
 `render_complete` during a workload is one part of verifying GPU execution.
 Host tests use simulated completion and do not establish hardware rendering.
 
+The hybrid build produces a separate i386 `render-lib/libdrm.so.2` for the
+trusted process. It queries live readiness through the kernel, forwards the
+client operations above and keeps initializer and KMS commands out of the
+client interface. Commands 83–85 return the caller's PID, the initializer's
+device data and an opaque host-control token. The live host-control mapping
+remains private to the kernel. The transport must stay outside the desktop
+library path and the initializer directory. Do not install it system-wide.
+Its i386 syscall fixture runs under QEMU when available or on a kernel with
+IA32 support. Compatibility with the Intel EGL/GLES2 binaries remains untested.
+
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop
 OpenGL version it requires. The historical Intel i386 userspace exposes GLES2.

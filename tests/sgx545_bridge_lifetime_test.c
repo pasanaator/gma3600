@@ -323,6 +323,7 @@ struct pid { unsigned refs; };
 static struct pid current_pid;
 #define current (&current_pid)
 #define task_tgid(task) (task)
+#define task_tgid_vnr(task) 4321
 static struct pid *get_pid(struct pid *p) { p->refs++; return p; }
 static void put_pid(struct pid *p) { assert(p->refs); p->refs--; }
 struct inode { int unused; };
@@ -564,6 +565,7 @@ static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32
         .free_device = backend_free_device, .init_connect = backend_init_connect,
         .register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
         .submit = backend_submit,
+        .client_info = backend_client_info,
     };
     struct sgx545_bridge_request r = {
         .param_in = (uintptr_t)input, .param_out = (uintptr_t)output,
@@ -842,6 +844,25 @@ static void client_live_submission(void)
     attach_device(f); attach_device(other);
     assert(!new_token(b,&f->session.device) && !new_token(b,&other->session.device));
     reg[1]=f->session.device;
+    {
+        u32 release[62] = {0, f->session.device};
+        struct sgx545_client_info_out info;
+        struct sgx545_internal_info_out internal;
+        stage.boot_info.dev_data[11]=0x940;
+        stage.boot_info.host_control=998;
+        assert(client_request(f,83,reg,8,NULL,244)==-EFAULT && !f->session.client_refs);
+        assert(client_request(f,83,reg,8,&info,240)==-EINVAL);
+        assert(!client_request(f,83,reg,8,&info,244) && f->session.client_refs==1);
+        assert(info.pid==4321 && !info.process && !info.error && info.dev_data[11]==0x940);
+        assert(!memcmp(info.misc,(u32[34]){0},136));
+        assert(!client_request(f,85,reg,8,&internal,16) && internal.host_control==998 && !internal.error);
+        assert(backend_free_device(f,998)==-ENOENT);
+        memset(&release[2],0xff,240);
+        assert(client_request(other,84,release,248,reply,8)==-ENOENT);
+        assert(client_request(f,84,release,244,reply,8)==-EINVAL);
+        assert(!client_request(f,84,release,248,reply,8) && !f->session.client_refs);
+        assert(client_request(f,84,release,8,reply,8)==-ENOENT);
+    }
     assert(!client_request(f,3,reg,8,&ctx,sizeof(ctx)) && ctx.context);
     assert(backend_create_context(other,&other_ctx)==-EBUSY);
     assert(!bridge_mmap(&file,&vma));

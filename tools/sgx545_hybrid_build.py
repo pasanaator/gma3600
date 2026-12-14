@@ -144,6 +144,14 @@ def main():
             if header[:6] != b"\x7fELF\x01\x01" or int.from_bytes(header[18:20], "little") != 3:
                 raise RuntimeError("Expected an ELF32 i386 diagnostic client")
             report["compat_diagnostic_client"] = str(client)
+            render_lib = output / "render-lib"
+            run_logged(["bash", str(ROOT / "tools/sgx545_render_transport_build.sh"), str(render_lib)],
+                       output, output / "render-transport.log", report)
+            transport = render_lib / "libdrm.so.2"
+            header = transport.read_bytes()[:20]
+            if header[:6] != b"\x7fELF\x01\x01" or header[16:20] != b"\x03\0\x03\0":
+                raise RuntimeError("Expected a private ELF32 i386 render transport")
+            report["private_render_transport"] = str(transport)
         report["status"] = "passed"
     except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
         report["status"] = "failed"
