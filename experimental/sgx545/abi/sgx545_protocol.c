@@ -7,6 +7,59 @@
 #include <string.h>
 #endif
 #include "sgx545_abi.h"
+#include "sgx545_render.h"
+
+static int submit_request(const struct sgx545_session *s, const struct sgx545_bridge_ops *ops,
+	void *ctx, const struct sgx545_bridge_request *r, __u32 cmd)
+{
+	struct sgx545_submission input = {0};
+	struct sgx545_handle_out reply = {0};
+	struct sgx545_kick32 *k = &input.kick;
+	struct sgx545_transfer32 *t = &input.transfer;
+	__u32 length = cmd == SGX545_CMD_KICK ? sizeof(*k) : sizeof(*t);
+	int ret;
+
+	if (!ops->submit)
+		return -EOPNOTSUPP;
+	if (r->in_size != length || (r->out_size != 4 && r->out_size != 8))
+		return -EINVAL;
+	if (!s->services || s->services != r->services || !s->device || !s->context)
+		return -ENOENT;
+	ret = ops->copy_in(ctx, &input, r->param_in, length);
+	if (ret)
+		return ret;
+	if (cmd == SGX545_CMD_KICK) {
+		if (k->device != s->device || k->context != s->context)
+			return -ENOENT;
+		if (k->first > 1 || k->last > 1 || k->dependency > 1 ||
+		    (k->dependency && !k->ta3d_sync) || k->src_count > 8 ||
+		    k->dst_count > SGX545_MAX_DESTINATIONS || k->ta_count > 32 || k->d3_count > 4)
+			return -EINVAL;
+		if (k->dst_count) {
+			length = k->dst_count * sizeof(input.dst[0]);
+			if (!k->dst_pointer || (__u64)k->dst_pointer + length > (1ULL << 32))
+				return -EFAULT;
+			ret = ops->copy_in(ctx, input.dst, k->dst_pointer, length);
+			if (ret)
+				return ret;
+		}
+		/* No user address or user-selected firmware entry reaches the backend. */
+		k->dst_pointer = k->service = k->cache = 0;
+	} else {
+		if (t->device != s->device || t->context != s->context)
+			return -ENOENT;
+		if (t->src_count > 5 || t->dst_count > 5)
+			return -EINVAL;
+		/* Multipass transfers retaining earlier counters need separate tracking. */
+		if (t->tq_flags & ~0x0cU)
+			return -EOPNOTSUPP;
+	}
+	ret = ops->submit(ctx, cmd, &input);
+	if (ret < 0)
+		return ret;
+	reply.error = ret;
+	return ops->copy_out(ctx, r->param_out, &reply, r->out_size);
+}
 
 int sgx545_session_close(struct sgx545_session *s,
 	const struct sgx545_bridge_ops *ops, void *ctx)
@@ -46,6 +99,9 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		return -EINVAL;
 	cmd = r->bridge_id & 0xffU;
 	switch (cmd) {
+	case SGX545_CMD_KICK:
+	case SGX545_CMD_TRANSFER:
+		return submit_request(s, ops, ctx, r, cmd);
 	case SGX545_CMD_CONNECT:
 		out_size = r->out_size;
 		if ((out_size != 8 && out_size != sizeof(out.connect)) || r->in_size != 8 || r->services)

@@ -220,3 +220,60 @@ _Static_assert(sizeof(SGXMKIF_COMMAND) == 32 && __builtin_offsetof(SGXMKIF_COMMA
 _Static_assert(SGXMKIF_CMD_GETMISCINFO == 6, "fixed diagnostic handler slot");
 
 _Static_assert(__builtin_offsetof(SGXMKIF_HOST_CTL, ui32InterruptClearFlags) == 36, "fixed diagnostic host acknowledgement offset");
+
+#include "sgx545_render.h"
+_Static_assert(PVRSRV_BRIDGE_SGX_DOKICK == SGX545_COMMAND(SGX545_CMD_KICK), "TA command");
+_Static_assert(PVRSRV_BRIDGE_SGX_SUBMITTRANSFER == SGX545_COMMAND(SGX545_CMD_TRANSFER), "transfer command");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_SUBMITTRANSFER) == sizeof(struct sgx545_transfer32), "transfer input");
+#define RENDER_FIELD(type, ddk, ours, field) _Static_assert(__builtin_offsetof(type, ddk) == \
+	__builtin_offsetof(struct ours, field), #type "." #ddk)
+#define KICK(ddk, field) RENDER_FIELD(PVRSRV_BRIDGE_IN_DOKICK, sCCBKick.ddk, sgx545_kick32, field)
+KICK(sCommand.ui32Data, data);
+KICK(hCCBKernelMemInfo, ccb);
+KICK(ui32NumDstSyncObjects, dst_count);
+KICK(hKernelHWSyncListMemInfo, dst_list);
+KICK(asTAStatusUpdate, ta);
+KICK(as3DStatusUpdate, d3);
+KICK(bFirstKickOrResume, first);
+KICK(bLastInScene, last);
+KICK(ui32CCBOffset, offset);
+KICK(ahSrcKernelSyncInfo, src);
+KICK(bTADependency, dependency);
+KICK(hTA3DSyncInfo, ta3d_sync);
+KICK(hTASyncInfo, ta_sync);
+KICK(h3DSyncInfo, d3_sync);
+KICK(hDevMemContext, context);
+#define TRANSFER(ddk, field) RENDER_FIELD(PVRSRV_BRIDGE_IN_SUBMITTRANSFER, sKick.ddk, sgx545_transfer32, field)
+TRANSFER(hCCBMemInfo, ccb);
+TRANSFER(ui32SharedCmdCCBOffset, offset);
+TRANSFER(sHWTransferContextDevVAddr, hw_address);
+TRANSFER(hTASyncInfo, ta_sync);
+TRANSFER(h3DSyncInfo, d3_sync);
+TRANSFER(ahSrcSyncInfo, src);
+TRANSFER(ahDstSyncInfo, dst);
+TRANSFER(ui32Flags, tq_flags);
+TRANSFER(hDevMemContext, context);
+#ifdef SGX545_ORIGINAL_INTEL
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_DOKICK) == sizeof(struct sgx545_kick32), "Intel TA input");
+KICK(pahDstSyncHandles, dst_pointer);
+_Static_assert(sizeof(SGXMKIF_CMDTA_SHARED) == sizeof(struct sgx545_ta_shared), "TA shared");
+_Static_assert(sizeof(SGXMKIF_TRANSFERCMD_SHARED) == sizeof(struct sgx545_transfer_shared), "transfer shared");
+_Static_assert(sizeof(PVRSRV_DEVICE_SYNC_OBJECT) == sizeof(struct sgx545_device_sync), "device sync");
+RENDER_FIELD(SGXMKIF_CMDTA_SHARED, ui32TATQSyncWriteOpsPendingVal, sgx545_ta_shared, ta_sync);
+RENDER_FIELD(SGXMKIF_CMDTA_SHARED, asSrcSyncs, sgx545_ta_shared, src);
+RENDER_FIELD(SGXMKIF_CMDTA_SHARED, sTA3DDependency, sgx545_ta_shared, dependency);
+RENDER_FIELD(SGXMKIF_CMDTA_SHARED, sCtlTAStatusInfo, sgx545_ta_shared, ta);
+RENDER_FIELD(SGXMKIF_CMDTA_SHARED, sCtl3DStatusInfo, sgx545_ta_shared, d3);
+RENDER_FIELD(SGXMKIF_TRANSFERCMD_SHARED, asSrcSyncs, sgx545_transfer_shared, src);
+RENDER_FIELD(SGXMKIF_TRANSFERCMD_SHARED, asDstSyncs, sgx545_transfer_shared, dst);
+RENDER_FIELD(SGXMKIF_TRANSFERCMD_SHARED, ui32TASyncWriteOpsPendingVal, sgx545_transfer_shared, ta_sync);
+RENDER_FIELD(SGXMKIF_TRANSFERCMD_SHARED, sCtlStatusInfo, sgx545_transfer_shared, status);
+RENDER_FIELD(SGXMKIF_HWDEVICE_SYNC_LIST, asSyncData, sgx545_dst_list, dst);
+RENDER_FIELD(PVRSRV_DEVICE_SYNC_OBJECT, sReadOpsCompleteDevVAddr, sgx545_device_sync, read_address);
+RENDER_FIELD(PVRSRV_DEVICE_SYNC_OBJECT, sWriteOpsCompleteDevVAddr, sgx545_device_sync, write_address);
+RENDER_FIELD(SGX_INTERNEL_STATUS_UPDATE, hKernelMemInfo, sgx545_update32, memory);
+RENDER_FIELD(CTL_STATUS, sStatusDevAddr, sgx545_status32, address);
+#endif
+#undef TRANSFER
+#undef KICK
+#undef RENDER_FIELD

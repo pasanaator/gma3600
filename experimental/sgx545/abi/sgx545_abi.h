@@ -304,6 +304,7 @@ struct sgx545_session {
 	__u32 initializer, init_info;
 	__u32 context, context_refs;
 };
+struct sgx545_submission;
 struct sgx545_bridge_ops {
 	int (*connect)(void *ctx, __u32 *token);
 	int (*enumerate)(void *ctx, struct sgx545_enumerate_out *out);
@@ -332,6 +333,7 @@ struct sgx545_bridge_ops {
 	int (*register_hw)(void *ctx, __u32 command, const void *image, __u32 bytes,
 		__u32 pd_offset, struct sgx545_hw_context_out *out);
 	int (*unregister_hw)(void *ctx, __u32 registration, __u32 handle);
+	int (*submit)(void *ctx, __u32 command, const struct sgx545_submission *input);
 };
 
 /* Backend: zero=success, positive=DDK error, negative=Linux errno.

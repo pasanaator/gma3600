@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sgx545_abi.h"
+#include "sgx545_render.h"
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define READ_ONCE(v) (v)
 #include "gma3600_sgx_boot.h"
 #include "gma3600_sgx_live.h"
 #include "gma3600_sgx_mmu.h"
@@ -390,7 +393,7 @@ static int gma_sgx_buffer_measure(struct gma_sgx_buffers *p, void *owner, u32 to
     }
     return -ENOENT;
 }
-static unsigned char hw_backing[32][SGX545_TRANSFER_CONTEXT_BYTES];
+static _Alignas(4) unsigned char hw_backing[32][1024];
 static int gma_sgx_buffer_describe(struct gma_sgx_buffers *p, void *owner, u32 token,
     void **linear, u32 *bytes)
 {
@@ -464,6 +467,7 @@ static int PVRSRVFreeHandleBase(PVRSRV_HANDLE_BASE *base)
 }
 
 #include "bridge_functions.inc"
+#include "gma3600_sgx_render.inc"
 
 static void kfree(void *p)
 {
@@ -532,6 +536,7 @@ static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32
         .heap_info = backend_heap_info, .alloc_device = backend_alloc_device,
         .free_device = backend_free_device, .init_connect = backend_init_connect,
         .register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
+        .submit = backend_submit,
     };
     struct sgx545_bridge_request r = {
         .param_in = (uintptr_t)input, .param_out = (uintptr_t)output,
@@ -615,6 +620,150 @@ static void client_sync_lifetime(struct gma_sgx_file *f, struct gma_sgx_file *ot
     assert(!client_request(f, 7, in, 12, reply, 8) && !bm_live);
     assert(gma_sgx_buffer_describe(f->bridge->buffers, f, sync_reply.sync.mapping, &linear, &size) == -ENOENT);
 }
+static void client_submissions(struct gma_sgx_file *f, struct gma_sgx_file *other, u32 heap)
+{
+    struct sgx545_hw_context_out render, transfer;
+    struct sgx545_alloc_device_out ccb, target;
+    struct sgx545_submission request = {0};
+    struct sgx545_kick32 *k = &request.kick;
+    struct sgx545_transfer32 *t = &request.transfer;
+    struct gma_sgx_render_plan plan = {0};
+    struct sgx545_sync_data32 *counter;
+    struct sgx545_transfer_shared *shared;
+    void *linear;
+    u32 bytes, reply[2] = {123, 123}, dst[2];
+    u32 reg[] = {0, f->session.device, 0x4000, 68, 0, f->session.context};
+    u32 release[] = {0, 0, f->session.device, 0};
+
+    assert(!client_request(f, 103, reg, 24, &render, 12));
+    reg[3] = 180;
+    assert(!client_request(f, 109, reg, 24, &transfer, 12));
+    assert(!backend_alloc_device(f, heap, SGX545_DEVICE_ACCESS, 1024, 4096, &ccb));
+    assert(!backend_alloc_device(f, heap, SGX545_DEVICE_ACCESS, 104, 4096, &target));
+    assert(!gma_sgx_buffer_describe(f->bridge->buffers, f, ccb.kernel_mem, &linear, &bytes));
+    assert(bytes == 1024);
+    memset(linear, 0, bytes);
+    shared = linear;
+    assert(!gma_sgx_buffer_describe(f->bridge->buffers, f, ccb.sync.handle, &linear, &bytes));
+    counter = linear;
+    *counter = (struct sgx545_sync_data32){.read_pending = UINT32_MAX, .write_pending = 10};
+
+    k->device = f->session.device;
+    k->context = f->session.context;
+    k->data[1] = render.address;
+    k->ccb = ccb.kernel_mem;
+    k->offset = 1024 - sizeof(plan.ta);
+    k->first = k->last = 1;
+    k->ta_count = k->d3_count = 1;
+    k->ta[0] = (struct sgx545_update32){{target.mem.device_address + 100, 42}, target.kernel_mem};
+    k->d3[0] = (struct sgx545_update32){{target.mem.device_address, 17}, target.kernel_mem};
+    k->src_count = 1;
+    k->src[0] = k->ta_sync = k->ta3d_sync = ccb.sync.handle;
+    k->dependency = 1;
+    k->dst_count = 2;
+    k->dst_pointer = 0x4000;
+    k->dst_list = target.kernel_mem;
+    dst[0] = request.dst[0] = ccb.sync.handle;
+    dst[1] = request.dst[1] = 0;
+    memcpy(client_image, dst, sizeof(dst));
+#define SEND_TA() client_request(f, 86, (const u32 *)k, 564, reply, 4)
+    assert(sizeof(*k) == 564 && sizeof(plan.ta) == 480);
+    assert(client_request(f, 86, (const u32 *)k, 576, reply, 4) == -EINVAL);
+    assert(SEND_TA() == -EOPNOTSUPP && reply[0] == 123);
+    assert(!render_prepare(f, 86, &request, &plan));
+    assert(plan.data[1] == render.address && plan.count == 1 && plan.list);
+    assert(plan.ta.dependency.write_pending == 10 && plan.ta.ta_sync.write_pending == 11);
+    assert(plan.ta.ta_sync.read_pending == UINT32_MAX && plan.ta.src[0].read_pending == 0);
+    assert(plan.ta.src[0].read_address == ccb.sync.read_complete_address);
+    assert(plan.ta.ta[0].value == 42 && plan.ta.d3[0].value == 17);
+    assert(plan.destinations.count == 2 && !plan.destinations.dst[1].write_address);
+    assert(plan.destinations.dst[0].write_address == ccb.sync.write_complete_address);
+    assert(plan.destinations.dst[0].read_pending == 1 && plan.destinations.dst[0].write_pending == 11);
+    assert(plan.pending[0].write_after == 12 && plan.pending[0].read_after == 1);
+    k->ta[0].status.address += 4;
+    assert(SEND_TA() == -ENOENT);
+    k->ta[0].status.address -= 4;
+    k->ta[0].memory = ccb.kernel_mem;
+    assert(SEND_TA() == -ENOENT);
+    k->ta[0].memory = target.kernel_mem;
+    k->offset += 4;
+    assert(SEND_TA() == -EINVAL);
+    k->offset = 0xfffffffc;
+    assert(SEND_TA() == -EINVAL);
+    k->offset = 0;
+    k->dst_pointer = 0xfffffffc;
+    assert(SEND_TA() == -EFAULT);
+    k->dst_pointer = 0x5000;
+    assert(SEND_TA() == -EFAULT);
+    k->dst_pointer = 0x4000;
+    k->dst_count = 17;
+    assert(SEND_TA() == -EINVAL);
+    k->dst_count = 7; /* needs 120 bytes, allocation has only 104 */
+    assert(SEND_TA() == -EINVAL);
+    k->dst_count = 2;
+    k->src_count = 9;
+    assert(SEND_TA() == -EINVAL);
+    k->src_count = 1;
+    k->ta_count = 33;
+    assert(SEND_TA() == -EINVAL);
+    k->ta_count = 1;
+    k->d3_count = 5;
+    assert(SEND_TA() == -EINVAL);
+    k->d3_count = 1;
+    dst[1] = ccb.kernel_mem;
+    memcpy(client_image, dst, sizeof(dst));
+    assert(SEND_TA() == -ENOENT);
+    k->data[1] = transfer.address;
+    assert(SEND_TA() == -ENOENT);
+    k->data[1] = render.address;
+    k->device = other->session.device;
+    k->context = other->session.context;
+    assert(client_request(other, 86, (const u32 *)k, 564, reply, 4) == -ENOENT);
+#undef SEND_TA
+    assert(!memcmp(shared, (unsigned char[1024]){0}, 1024));
+    memset(&request, 0, sizeof(request));
+    memset(&plan, 0, sizeof(plan));
+    t->device = f->session.device;
+    t->context = f->session.context;
+    t->ccb = ccb.kernel_mem;
+    t->hw_address = transfer.address;
+    t->src_count = t->dst_count = 2;
+    t->ta_sync = t->src[0] = t->src[1] = t->dst[0] = t->dst[1] = ccb.sync.handle;
+    shared->status_count = 1;
+    shared->status[0] = (struct sgx545_status32){target.mem.device_address, 11};
+#define SEND_TRANSFER() client_request(f, 96, (const u32 *)t, 88, reply, 8)
+    assert(sizeof(*t) == 88 && sizeof(plan.transfer) == 220);
+    assert(SEND_TRANSFER() == -EOPNOTSUPP && reply[0] == 123);
+    assert(!render_prepare(f, 96, &request, &plan));
+    assert(plan.data[1] == transfer.address && plan.transfer.status[0].value == 11);
+    assert(plan.transfer.src_count == 1 && plan.transfer.dst_count == 1);
+    assert(plan.transfer.src[0].read_pending == UINT32_MAX && plan.transfer.dst[0].read_pending == UINT32_MAX);
+    assert(plan.transfer.src[0].write_pending == 11 && plan.transfer.dst[0].write_pending == 11);
+    assert(plan.pending[0].write_after == 12 && plan.pending[0].read_after == 0);
+    t->dst[1] = target.sync.handle;
+    assert(SEND_TRANSFER() == -E2BIG);
+    t->dst_count = 6;
+    assert(SEND_TRANSFER() == -EINVAL);
+    t->dst_count = 1;
+    shared->status_count = 5;
+    assert(SEND_TRANSFER() == -EINVAL);
+    shared->status_count = 1;
+    shared->status[0].address = 0x40000000;
+    assert(SEND_TRANSFER() == -ENOENT);
+    shared->status[0].address = target.mem.device_address;
+    t->src[1] = ccb.kernel_mem;
+    assert(SEND_TRANSFER() == -ENOENT);
+    assert(!shared->src_count && !shared->dst_count);
+    assert(counter->read_pending == UINT32_MAX && counter->write_pending == 10);
+    assert(!backend_free_device(f, ccb.kernel_mem));
+    assert(SEND_TRANSFER() == -ENOENT);
+    assert(!backend_free_device(f, target.kernel_mem));
+    release[3] = transfer.handle;
+    assert(!client_request(f, 110, release, 16, reply, 4));
+    release[3] = render.handle;
+    assert(!client_request(f, 105, release, 16, reply, 4) && !bm_live);
+#undef SEND_TRANSFER
+}
 static void client_context_lifetime(void)
 {
     struct device dev = {0};
@@ -665,6 +814,7 @@ static void client_context_lifetime(void)
     assert(again.context != first.context && again.heaps[0].handle != first.heaps[0].handle);
     client_hw_images(f, other);
     client_sync_lifetime(f, other, first.heaps[0].handle);
+    client_submissions(f, other, first.heaps[0].handle);
     assert(client_request(other, 5, in, 12, &heaps, 776) == -ENOENT);
     assert(client_request(other, 4, in, 12, reply, 8) == -ENOENT);
     in[2] = first.heaps[0].handle;

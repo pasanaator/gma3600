@@ -218,9 +218,15 @@ Submission will need completion tracking and firmware cleanup before retirement.
 The initializer ABI audit also measures the CPU-side render bridge requests for
 context registration and release, TA kicks, and transfer submission. Inspect
 `assessment.render_bridge` in its JSON output for the original i386,
-compatibility-header i386, and native amd64 differences. Submission also
-requires ownership checks for contexts, sync objects and command memory, and
-validation of the private firmware payload layouts.
+compatibility-header i386, and native amd64 differences. The bridge now
+decodes Intel's 564-byte TA kick and 88-byte transfer request, checks the
+file's context, buffer extents, writable status addresses and sync handles,
+and computes pending counters in private memory. The shared firmware
+records are 480 bytes for TA and 220 bytes for transfer. Transfer currently
+supports one distinct destination and single-pass synchronization.
+Valid requests return `-EOPNOTSUPP` without modifying mapped memory.
+Publishing to the live queue, verifying completion, and retiring referenced
+objects after firmware cleanup are still required.
 
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop

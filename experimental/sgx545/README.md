@@ -6,7 +6,13 @@ VGA responsiveness during that boot was not checked. Services **0.20.0** add
 an opt-in [fixed firmware identity/ABI-size query](../../docs/SGX545-FIRMWARE-INFO.md)
 after boot, using the existing private transport **0.11.0**. That new query is
 not yet hardware tested. Rendering remains disabled and resources stay pinned
-until reboot after sealing. Earlier checkpoint details follow.
+until reboot after sealing.
+
+Services **0.21.0** add [client contexts, sync buffers and render request
+translation](../../docs/SGX545-ACCELERATION.md). These run before boot in
+host tests. The bridge checks and prepares Intel 1.7 TA and transfer records
+in private memory. It still rejects submission to the live firmware.
+Earlier checkpoint details follow.
 
 
 Prior checkpoint: **services 0.19.1 / transport 0.11.0**, using the unchanged

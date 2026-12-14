@@ -24,6 +24,7 @@
 #include "sgx_bridge_km.h"
 #include "power.h"
 #include "sgx545_abi.h"
+#include "sgx545_render.h"
 #include "gma3600_sgx_bridge.h"
 #include "gma3600_sgx_boot.h"
 #include "gma3600_sgx_live.h"
@@ -742,6 +743,10 @@ static int backend_register_hw(void *ctx, u32 command, const void *image, u32 by
 	return 0;
 }
 
+static_assert(sizeof(struct sgx545_ta_shared) == 480);
+static_assert(sizeof(struct sgx545_transfer_shared) == 220);
+#include "gma3600_sgx_render.inc"
+
 static int stage_requirements(struct gma_sgx_file *f, struct sgx545_init_requirements *out)
 {
 	if (!f->session.services || out->services != f->session.services ||
@@ -1421,6 +1426,7 @@ static const struct sgx545_bridge_ops bridge_ops = {
 	.create_context = backend_create_context, .heap_info = backend_heap_info,
 	.destroy_context = backend_destroy_context,
 	.register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
+	.submit = backend_submit,
 };
 
 static void bridge_free(struct kref *ref)
