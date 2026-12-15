@@ -29,12 +29,16 @@ trap 'rm -f "$test_binary"' EXIT
     experimental/sgx545/abi/sgx545_protocol.c -o "$test_binary"
 "$test_binary"
 
-"${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
-    -fsanitize=undefined -pthread -DGMA3600_SGX_HOST \
-    -Itests/stubs -Itests -Ikernel/gma3600 -include tests/irq_stubs.h \
-    tests/irq_test.c kernel/gma3600/gma3600_irq.c \
-    kernel/gma3600/gma3600_sgx_irq.c -o "$test_binary"
-"$test_binary"
+for open_host in 0 1; do
+    flags=()
+    if [[ $open_host == 1 ]]; then flags+=(-DGMA3600_SGX_OPEN_HOST); fi
+    "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter \
+        -fsanitize=undefined -pthread -DGMA3600_SGX_HOST "${flags[@]}" \
+        -Itests/stubs -Itests -Ikernel/gma3600 -include tests/irq_stubs.h \
+        tests/irq_test.c kernel/gma3600/gma3600_irq.c \
+        kernel/gma3600/gma3600_sgx_irq.c -o "$test_binary"
+    "$test_binary"
+done
 
 "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -fsanitize=undefined \
     -Itests/stubs -Itests -Iexperimental/sgx545/core \

@@ -171,6 +171,25 @@ int main(void)
     device.registers[IIR / 4] = 0;
     assert(!ops->enable(&sgx, &cookie, true));
     unhandled = true;
+#ifdef GMA3600_SGX_OPEN_HOST
+    /* Stale parent latches have no local source. A valid completion
+     * between them must reset the storm guard and reach the child. */
+    for (unsigned round = 0; round < 2; round++) {
+        for (unsigned n = 0; n < 7; n++) {
+            device.registers[IIR / 4] = GMA3600_SGX_IRQ_BIT;
+            assert(dispatch() == IRQ_HANDLED);
+            assert(!device.registers[IIR / 4]);
+            assert(device.irq_mask & GMA3600_SGX_IRQ_BIT);
+        }
+        if (!round) {
+            unhandled = false;
+            sgx_source = true;
+            device.registers[IIR / 4] = GMA3600_SGX_IRQ_BIT;
+            assert(dispatch() == IRQ_HANDLED && !sgx_source);
+            unhandled = true;
+        }
+    }
+#endif
     device.registers[IIR / 4] = GMA3600_SGX_IRQ_BIT;
     sgx_source = true;
     assert(dispatch() == IRQ_HANDLED);

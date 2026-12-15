@@ -9,6 +9,9 @@
 /* irq_lock held. Updating just SGX must preserve every enabled display bit. */
 static void sgx_irq_mask(struct gma3600_device *gdev, bool enable)
 {
+#ifdef GMA3600_SGX_OPEN_HOST
+	gdev->sgx_empty_irqs = 0;
+#endif
 	if (enable)
 		gdev->irq_mask |= GMA3600_SGX_IRQ_BIT;
 	else
@@ -107,6 +110,7 @@ void gma3600_sgx_irq_dispatch(struct gma3600_device *gdev, u32 iir)
 {
 	irqreturn_t (*handler)(void *);
 	void *data;
+	bool mask;
 	unsigned long flags;
 
 	if (!(iir & GMA3600_SGX_IRQ_BIT))
@@ -115,14 +119,24 @@ void gma3600_sgx_irq_dispatch(struct gma3600_device *gdev, u32 iir)
 	handler = gdev->sgx_irq_handler;
 	data = gdev->sgx_irq_data;
 	spin_unlock_irqrestore(&gdev->irq_lock, flags);
-	if (handler && handler(data) == IRQ_HANDLED)
-		return;
+	mask = !handler || handler(data) != IRQ_HANDLED;
 
-	/* A missing/unhandled source must not leave the shared line storming. */
 	spin_lock_irqsave(&gdev->irq_lock, flags);
-	sgx_irq_mask(gdev, false);
+#ifdef GMA3600_SGX_OPEN_HOST
+	/* The display can latch a stale event while powervr_sgx is idle.
+	 * Its handler returns IRQ_NONE in that case and relies on the parent
+	 * to clear IIR. Allow isolated misses, but bound a stuck source.
+	 */
+	if (!mask)
+		gdev->sgx_empty_irqs = 0;
+	else if (handler)
+		mask = ++gdev->sgx_empty_irqs >= 8;
+#endif
+	if (mask)
+		sgx_irq_mask(gdev, false);
 	spin_unlock_irqrestore(&gdev->irq_lock, flags);
-	dev_warn_ratelimited(&gdev->pdev->dev, "Masked unhandled SGX interrupt\n");
+	if (mask)
+		dev_warn_ratelimited(&gdev->pdev->dev, "Masked unhandled SGX interrupt\n");
 }
 
 const struct gma3600_sgx_irq_ops gma3600_sgx_irq_ops = {

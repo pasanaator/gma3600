@@ -283,6 +283,9 @@ struct gma3600_device {
 	bool sgx_irq_closing;
 	irqreturn_t (*sgx_irq_handler)(void *);
 	void *sgx_irq_data;
+#ifdef GMA3600_SGX_OPEN_HOST
+	unsigned int sgx_empty_irqs;
+#endif
 #endif
 
 	/* MMIO (BAR 0) */
