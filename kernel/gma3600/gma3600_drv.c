@@ -251,7 +251,9 @@ module_pci_driver(gma3600_pci_driver);
 MODULE_AUTHOR("Henri Proos");
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_LICENSE("GPL");
-#ifdef GMA3600_SGX_HOST
+#ifdef GMA3600_SGX_OPEN_HOST
+MODULE_VERSION("1.0.4-sgx-open1");
+#elif defined(GMA3600_SGX_HOST)
 MODULE_VERSION("1.0.4-sgx-host3");
 #else
 MODULE_VERSION("1.0.4");

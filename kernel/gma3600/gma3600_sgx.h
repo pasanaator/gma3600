@@ -9,6 +9,9 @@ struct gma3600_device;
 #include <linux/io.h>
 #include <linux/interrupt.h>
 #include <linux/pci.h>
+#ifdef GMA3600_SGX_OPEN_HOST
+#include <drm/gma500_sgx.h>
+#endif
 
 /* Cedarview sysconfig.h and SGX545 sgx545defs.h, not generic SGX offsets. */
 #define GMA3600_SGX_REG_OFFSET 0x80000
@@ -59,7 +62,14 @@ struct gma3600_sgx_irq_ops {
  * PCI power changes, display GTT access and SoC/PCI resets remain forbidden.
  */
 struct gma3600_sgx_device {
+#ifdef GMA3600_SGX_OPEN_HOST
+	/* Separate auxiliary bus ID and lifetime for the open DRM driver.
+	 * The Intel services child cannot bind to this layout. */
+	struct gma500_sgx_device render;
+	void *render_irq_data;
+#else
 	struct auxiliary_device adev;
+#endif
 	struct pci_dev *pdev;
 	void __iomem *regs;
 	resource_size_t regs_phys;

@@ -1,0 +1,17 @@
+SPDX-License-Identifier: GPL-2.0-only
+Subject: [PATCH] Bind only to the opt-in gma3600 open render companion
+
+Keep the Intel DDK and stock gma500 device names separate. The open host
+exports the pinned gma500_sgx_device contract over its own interrupt router.
+
+--- a/pvrsgx_aux.c
++++ b/pvrsgx_aux.c
+@@ -77,7 +77,7 @@
+ }
+ 
+ static const struct auxiliary_device_id pvrsgx_aux_ids[] = {
+-	{ .name = "gma500_gfx.sgx" },
++	{ .name = "gma3600.sgx_open" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(auxiliary, pvrsgx_aux_ids);

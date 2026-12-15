@@ -33,6 +33,9 @@ $(error SGX_HOST=1 requires CONFIG_AUXILIARY_BUS)
 endif
 gma3600-y += gma3600_sgx_host.o gma3600_sgx_irq.o gma3600_sgx_lease.o
 ccflags-y += -DGMA3600_SGX_HOST
+ifeq ($(SGX_OPEN_HOST),1)
+ccflags-y += -DGMA3600_SGX_OPEN_HOST -I$(src)/include
+endif
 endif
 
 else

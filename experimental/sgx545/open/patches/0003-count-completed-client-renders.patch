@@ -1,0 +1,41 @@
+SPDX-License-Identifier: GPL-2.0-only
+Subject: [PATCH] Report firmware-confirmed render jobs per DRM client
+
+The engine usage counter also includes transfers and reset jobs. A separate
+counter allows an application to be checked independently from the desktop
+compositor. Count only render jobs whose private sync word advanced.
+
+--- a/pvrsgx_job.h
++++ b/pvrsgx_job.h
+@@ -35,6 +35,8 @@
+ 	 * kinds on its 3D pipeline: fdinfo's one engine, "render".
+ 	 */
+ 	atomic64_t busy_ns;
++	/** @completed_renders: Render jobs with a completed private sync word. */
++	atomic64_t completed_renders;
+ };
+ 
+ struct pvrsgx_usage *pvrsgx_usage_new(void);
+--- a/pvrsgx_job.c
++++ b/pvrsgx_job.c
+@@ -290,6 +290,9 @@
+ 	list_for_each_entry_safe(job, tmp, &finished, node) {
+ 		list_del_init(&job->node);
+ 		job_account(job, ktime_get_ns());
++		if (job->type == DRM_POWERVR_SGX_JOB_TYPE_RENDER &&
++		    job->done_cpu && job_done(job, consumed))
++			atomic64_inc(&job->ctx->usage->completed_renders);
+ 		trace_pvrsgx_job_done(job->type, job->hw_fence->seqno);
+ 		dma_fence_signal_locked(job->hw_fence);
+ 	}
+--- a/pvrsgx_drv.c
++++ b/pvrsgx_drv.c
+@@ -230,6 +230,8 @@
+ 
+ 	drm_printf(p, "drm-engine-render:\t%llu ns\n",
+ 		   (u64)atomic64_read(&sfile->usage->busy_ns));
++	drm_printf(p, "drm-sgx-completed-renders:\t%llu\n",
++		   (u64)atomic64_read(&sfile->usage->completed_renders));
+ 	drm_show_memory_stats(p, file);
+ }
+ 

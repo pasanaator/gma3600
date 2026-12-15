@@ -1,0 +1,186 @@
+SPDX-License-Identifier: GPL-2.0-only
+Subject: [PATCH] drm/powervr_sgx: backport render driver to Debian 6.12.117
+
+For The1TrueJoe/powervr_sgx ec4f94e7770d099fea65b79c906449dc98f112b5.
+Includes the two upstream drm/ci compatibility changes for GEM GPUVA
+and fence flags. Retain the original copyright notices and licenses.
+Apply to a dereferenced copy of drm/powervr_sgx with patch -p1.
+
+On this kernel shmem maps pages via the auxiliary device. Only permit
+direct DMA, as required by the physical SGX MMU tables. The scheduler
+detaches timed-out jobs before calling the driver in 6.12. Return a
+completed job to its list if no reset occurs so cleanup can free it.
+Use the original reservation-lock calling convention for shmem vmap
+and GPUVM BO lookup. Keep the stream validators and render UAPI intact.
+
+--- a/pvrsgx_aux.c
++++ b/pvrsgx_aux.c
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/auxiliary_bus.h>
+ #include <linux/dma-mapping.h>
++#include <linux/dma-map-ops.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
+@@ -37,12 +38,14 @@
+ 	sdev = pvrsgx_alloc(dev);
+ 	if (IS_ERR(sdev))
+ 		return PTR_ERR(sdev);
+-	/* The SGX does DMA as the GPU's PCI function: no device of its own. */
+-	drm_dev_set_dma_dev(&sdev->base, dev->parent);
+ 	/*
+-	 * Kernels without drm/shmem/0001 map shmem objects for the auxiliary
+-	 * device; without a mask it maps them to nothing (issue #5).
++	 * Linux 6.12 maps shmem pages and PRIME imports for the auxiliary
++	 * device. Only use direct DMA on Cedarview, where a physical MMU
++	 * table address and the PCI function's DMA address must agree.
+ 	 */
++	if (device_iommu_mapped(dev->parent) || get_dma_ops(dev->parent) ||
++	    get_dma_ops(dev) || dma_get_mask(dev->parent) < DMA_BIT_MASK(32))
++		return dev_err_probe(dev, -EOPNOTSUPP, "direct 32-bit DMA required\n");
+ 	dev->dma_mask = &dev->coherent_dma_mask;
+ 	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+ 	if (err)
+--- a/pvrsgx_drv.c
++++ b/pvrsgx_drv.c
+@@ -240,7 +240,8 @@
+ };
+ 
+ static const struct drm_driver pvrsgx_drm_driver = {
+-	.driver_features = DRIVER_GEM | DRIVER_RENDER | DRIVER_SYNCOBJ | DRIVER_SYNCOBJ_TIMELINE,
++	.driver_features = DRIVER_GEM | DRIVER_GEM_GPUVA | DRIVER_RENDER | DRIVER_SYNCOBJ |
++			   DRIVER_SYNCOBJ_TIMELINE,
+ 	.open = pvrsgx_open,
+ 	.postclose = pvrsgx_postclose,
+ 	.ioctls = pvrsgx_ioctls,
+@@ -485,4 +486,4 @@
+ MODULE_AUTHOR("Joseph Telaak <joseph@telaak.dev>");
+ MODULE_DESCRIPTION("PowerVR SGX5xx DRM driver");
+ MODULE_LICENSE("GPL");
+-MODULE_IMPORT_NS("DMA_BUF");
++MODULE_IMPORT_NS(DMA_BUF);
+--- a/pvrsgx_dump.c
++++ b/pvrsgx_dump.c
+@@ -205,8 +205,8 @@
+ 	if (!(stat & cr->bif_int_stat_fault_req))
+ 		return;
+ 	seq_buf_printf(sb, "fault at 0x%08x: requestor 0x%04x type %u\n", addr,
+-		       field_get(cr->bif_int_stat_fault_req, stat),
+-		       field_get(cr->bif_int_stat_fault_type, stat));
++		       (stat & cr->bif_int_stat_fault_req) >> __ffs(cr->bif_int_stat_fault_req),
++		       (stat & cr->bif_int_stat_fault_type) >> __ffs(cr->bif_int_stat_fault_type));
+ 	dump_lookup(sb, "job's", bad->ctx->vm->mmu, addr);
+ 	dump_lookup(sb, "firmware's", sdev->kernel_mmu, addr);
+ 	if (!pvrsgx_core_single_context(sdev->family))
+--- a/pvrsgx_fw.c
++++ b/pvrsgx_fw.c
+@@ -751,7 +751,7 @@
+ 	/* Every unit's clock gated automatically, but the DPM's: it stays on. */
+ 	sgx_wr(sdev, SGX_CR_CLKGATECTL, probe_530(sdev, probe_clkgate) ? probe_clkgate :
+ 	       (SGX_CLKG_ALL(cr->clkgatectl_units, SGX_CLKG_AUTO) & ~cr->clkgatectl_dpm) |
+-	       field_prep(cr->clkgatectl_dpm, SGX_CLKG_ON));
++	       ((SGX_CLKG_ON << __ffs(cr->clkgatectl_dpm)) & cr->clkgatectl_dpm));
+ 	sgx_wr_opt(sdev, cr->clkgatectl2, SGX_CLKG_ALL(cr->clkgatectl2_units, SGX_CLKG_AUTO));
+ 	sgx_wr(sdev, cr->event_pds_enable, 0);
+ 	sgx_wr(sdev, SGX_CR_EVENT_TIMER, 0);
+--- a/pvrsgx_job.c
++++ b/pvrsgx_job.c
+@@ -393,7 +393,7 @@
+ 	job->hw_fence_mem = NULL;
+ 	spin_lock_irqsave(&sdev->fence_lock, flags);
+ 	dma_fence_init(fence, &pvrsgx_fence_ops, &sdev->fence_lock, sdev->fence_context,
+-		       ++sdev->fence_seqno, 0);
++		       ++sdev->fence_seqno);
+ 	spin_unlock_irqrestore(&sdev->fence_lock, flags);
+ 	job->hw_fence = dma_fence_get(fence);
+ 
+@@ -497,8 +497,21 @@
+ 	mutex_lock(&sdev->reset_lock);
+ 	/* Finished but not yet freed, or held by system sleep: not a hang. */
+ 	if (sdev->quiesced || (bad->hw_fence && dma_fence_is_signaled(bad->hw_fence))) {
++		struct drm_gpu_scheduler *sched = &sdev->sched;
++
++		/*
++		 * 6.12 unlinks the oldest job before invoking timedout_job.
++		 * Put it back for normal cleanup if there is no reset. Its
++		 * completion callback may have raced while it was off-list.
++		 * Resume queues the free worker itself when quiesced.
++		 */
++		spin_lock(&sched->job_list_lock);
++		list_add(&sched_job->list, &sched->pending_list);
++		spin_unlock(&sched->job_list_lock);
++		if (!sdev->quiesced)
++			queue_work(sched->submit_wq, &sched->work_free_job);
+ 		mutex_unlock(&sdev->reset_lock);
+-		return DRM_GPU_SCHED_STAT_NO_HANG;
++		return DRM_GPU_SCHED_STAT_NOMINAL;
+ 	}
+ 	drm_sched_wqueue_stop(&sdev->sched);
+ 	fault = sdev->faulted;
+@@ -567,12 +580,16 @@
+ 	dma_fence_end_signalling(cookie);
+ 	drm_dev_exit(idx);
+ out:
+-	drm_sched_start(&sdev->sched, 0);
++	drm_sched_start(&sdev->sched);
+ 	mutex_unlock(&sdev->reset_lock);
+-	/* DMA is off and the fences are signaled: tell userspace to rebind. It allocates. */
+-	if (wedged)
+-		drm_dev_wedged_event(&sdev->base, DRM_WEDGE_RECOVERY_REBIND, NULL);
+-	return DRM_GPU_SCHED_STAT_RESET;
++	/* No drm_dev_wedged_event helper on 6.12. */
++	if (wedged && drm_dev_enter(&sdev->base, &idx)) {
++		char *env[] = { "WEDGED=rebind", NULL };
++
++		kobject_uevent_env(&sdev->base.primary->kdev->kobj, KOBJ_CHANGE, env);
++		drm_dev_exit(idx);
++	}
++	return lost || wedged ? DRM_GPU_SCHED_STAT_ENODEV : DRM_GPU_SCHED_STAT_NOMINAL;
+ }
+ 
+ /* The puts that can reach a VM's release, which takes reservations. */
+--- a/pvrsgx_validate.c
++++ b/pvrsgx_validate.c
+@@ -250,11 +250,11 @@
+ 		err = -EINVAL;
+ 		goto out_unlock;
+ 	}
+-	err = drm_gem_shmem_vmap_locked(&bo->base, &map);
++	err = drm_gem_shmem_vmap(&bo->base, &map);
+ 	if (err)
+ 		goto out_unlock;
+ 	code_write(&map, args->offset, buf, args->size / 8);
+-	drm_gem_shmem_vunmap_locked(&bo->base, &map);
++	drm_gem_shmem_vunmap(&bo->base, &map);
+ 	bo->code_end = max(bo->code_end, end);
+ 	if (abs) {
+ 		bo->code_abs = true;
+--- a/pvrsgx_vm.c
++++ b/pvrsgx_vm.c
+@@ -748,7 +748,7 @@
+ 			if (err)
+ 				return err;
+ 			if (!o->vm_bo) {
+-				o->vm_bo = drm_gpuvm_bo_obtain_locked(&vm->gpuvm, o->obj);
++				o->vm_bo = drm_gpuvm_bo_obtain(&vm->gpuvm, o->obj);
+ 				if (IS_ERR(o->vm_bo)) {
+ 					err = PTR_ERR(o->vm_bo);
+ 					o->vm_bo = NULL;
+@@ -776,14 +776,8 @@
+ 		b.op = o;
+ 		b.next_va = 0;
+ 		if (o->in.op == DRM_POWERVR_SGX_VM_BIND_OP_MAP) {
+-			struct drm_gpuvm_map_req req = {
+-				.map.va.addr = o->in.device_addr,
+-				.map.va.range = o->in.size,
+-				.map.gem.obj = o->obj,
+-				.map.gem.offset = o->in.bo_offset,
+-			};
+-
+-			WARN_ON(drm_gpuvm_sm_map(&vm->gpuvm, &b, &req));
++			WARN_ON(drm_gpuvm_sm_map(&vm->gpuvm, &b, o->in.device_addr,
++						 o->in.size, o->obj, o->in.bo_offset));
+ 		} else {
+ 			WARN_ON(drm_gpuvm_sm_unmap(&vm->gpuvm, &b, o->in.device_addr, o->in.size));
+ 		}
