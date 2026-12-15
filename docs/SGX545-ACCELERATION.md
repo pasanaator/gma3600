@@ -313,3 +313,27 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_sgx545_
 ```
 
 `bash tests/run.sh` also runs these tests alongside the existing driver host tests.
+
+## Internal GLES2 and presentation checks
+
+The private Intel client links against the original i386 libraries and the
+render transport. On Debian 13, install the development headers from
+libgl-dev, libegl-dev and libgles-dev. The compiler can read an extracted
+include directory with `--include`. Use a fresh output directory.
+
+```bash
+python3 tools/sgx545_gles_build.py --output /tmp/sgx545-private-build
+bash tests/sgx545_present_test.sh --gles
+```
+
+The first command verifies the pinned archives and links the client without
+running Intel code. Its fixed two-frame workload checks the GL strings, pixels,
+process-local TA ioctl count and kernel final 3D fence progress. Keep this
+private development bundle outside system paths. Dynamic WSEGL selection,
+pbuffer creation and GPU execution still require hardware validation.
+
+The second command requires libx11-dev, Xvfb, xauth and a Mesa software
+renderer. It exercises shader drawing, texture rotation, bottom-up readback,
+conversion and X11 window presentation in an isolated development test.
+The optional [GL4ES experiment](SGX545-GL4ES.md) also uses a separate host
+fixture. Neither test establishes SGX rendering on the target.

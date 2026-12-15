@@ -26,6 +26,14 @@ static int client_syscall(unsigned nr, unsigned a, unsigned b, unsigned c)
 #define FD_MASK 0xfffffU
 #define CALL (FD_MASK + 1U)
 static unsigned slots[32];
+static unsigned kicks;
+
+/* Process-local transport evidence. Pair with the kernel's final 3D fence
+ * count and readback checks. An ioctl return alone cannot establish either. */
+EXPORT unsigned gma3600_sgx_render_kicks(void)
+{
+	return __atomic_load_n(&kicks, __ATOMIC_ACQUIRE);
+}
 
 static int same(const char *a, const char *b)
 {
@@ -112,8 +120,15 @@ static int render_command(int fd, unsigned long command, void *data, unsigned lo
 	case SGX545_CMD_MAP_INFO: case SGX545_CMD_RELEASE_MAP:
 	case SGX545_CMD_REGISTER_RENDER: case SGX545_CMD_UNREGISTER_RENDER:
 	case SGX545_CMD_REGISTER_TRANSFER: case SGX545_CMD_UNREGISTER_TRANSFER:
-	case SGX545_CMD_KICK: case SGX545_CMD_TRANSFER:
+	case SGX545_CMD_TRANSFER:
 		return client_syscall(54, fd, SGX545_IOCTL_SERVICES, (unsigned)data);
+	case SGX545_CMD_KICK: {
+		int result = client_syscall(54, fd, SGX545_IOCTL_SERVICES, (unsigned)data);
+
+		if (!result)
+			__atomic_fetch_add(&kicks, 1, __ATOMIC_RELEASE);
+		return result;
+	}
 	default:
 		return UNSUPPORTED;
 	}

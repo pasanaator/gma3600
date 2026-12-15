@@ -64,4 +64,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tests/sgx545_buffers_test.py
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined \
     -Iexperimental/sgx545/abi tests/sgx545_initializer_transport_test.c -o "$test_binary"
 "$test_binary" 2>/dev/null
+"${CC:-cc}" -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -Itools \
+    tests/sgx545_frame_check_test.c -o "$test_binary"
+"$test_binary"
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_sgx545_*.py' -v

@@ -27,7 +27,7 @@ class RenderTransportTests(unittest.TestCase):
             exported = subprocess.check_output(["nm", "-D", "--defined-only", library], text=True)
             self.assertEqual({line.split()[-1] for line in exported.splitlines()},
                              {"drmOpen", "drmClose", "drmCommandNone", "drmCommandWrite",
-                              "drmCommandWriteRead", "drmDropMaster"})
+                              "drmCommandWriteRead", "drmDropMaster", "gma3600_sgx_render_kicks"})
 
     def test_i386_syscalls(self):
         with tempfile.TemporaryDirectory() as directory:

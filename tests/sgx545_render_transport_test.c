@@ -64,8 +64,10 @@ static int test(void)
 	wire.bridge_id=SGX545_COMMAND(SGX545_CMD_KICK);
 	injected=-110;
 	CHECK(drmCommandWrite(fd,0x12,&wire,28)==-110);
+	CHECK(gma3600_sgx_render_kicks()==1);
 	injected=0;
 	for(i=0;i<8192;i++) CHECK(!drmCommandWrite(fd,0x12,&wire,28));
+	CHECK(gma3600_sgx_render_kicks()==8193);
 	for(i=3;i<32;i++) CHECK(drmOpen("psb",0)==(int)i);
 	CHECK(drmOpen("psb",0)==-24 && closes==1);
 	for(i=0;i<32;i++) CHECK(!drmClose(i));
