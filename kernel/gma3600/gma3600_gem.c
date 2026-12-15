@@ -31,11 +31,12 @@ static vm_fault_t gma3600_gem_fault(struct vm_fault *vmf)
 	pgoff_t page_offset;
 	int ret;
 
-	page_offset = (vmf->address - vma->vm_start) >> PAGE_SHIFT;
-	if (page_offset >= obj->num_pages)
-		return VM_FAULT_SIGBUS;
-
-	if (!obj->pages[page_offset])
+	/* Both DRM and PRIME include the fake GEM offset in vm_pgoff.
+	 * vmf->pgoff also accounts for partial dma-buf mappings and VMA splits.
+	 */
+	page_offset = vmf->pgoff - drm_vma_node_start(&gem_obj->vma_node);
+	if (!obj->pages || obj->num_pages <= 0 ||
+	    page_offset >= (pgoff_t)obj->num_pages || !obj->pages[page_offset])
 		return VM_FAULT_SIGBUS;
 
 	ret = vm_insert_page(vma, vmf->address, obj->pages[page_offset]);
@@ -108,8 +109,35 @@ static void gma3600_gem_vunmap(struct drm_gem_object *gem, struct iosys_map *map
 	/* Keep the mapping until object destruction; concurrent clients share it. */
 }
 
+/* Allocation pins zeroed DMA32 pages WC and creates the mmap offset before
+ * publishing the handle. PRIME holds a GEM reference throughout export, so
+ * neither a second GTT binding nor additional pin/unpin hooks are needed.
+ */
+static struct dma_buf *gma3600_gem_prime_export(struct drm_gem_object *gem, int flags)
+{
+	struct gma3600_gem_object *obj = to_gma3600_gem(gem);
+
+	if (obj->stolen || !obj->pages || !obj->pages_wc || obj->num_pages <= 0 ||
+	    gem->size != ((size_t)obj->num_pages << PAGE_SHIFT))
+		return ERR_PTR(-EINVAL);
+
+	return drm_gem_prime_export(gem, flags);
+}
+
+static struct sg_table *gma3600_gem_get_sg_table(struct drm_gem_object *gem)
+{
+	struct gma3600_gem_object *obj = to_gma3600_gem(gem);
+
+	/* PRIME maps and frees a fresh table per attachment. Pass the original
+	 * pages in scanout order, never display GTT offsets or cached IOVAs.
+	 */
+	return drm_prime_pages_to_sg(gem->dev, obj->pages, obj->num_pages);
+}
+
 static const struct drm_gem_object_funcs gma3600_gem_funcs = {
 	.free = gma3600_gem_free_object,
+	.export = gma3600_gem_prime_export,
+	.get_sg_table = gma3600_gem_get_sg_table,
 	.vmap = gma3600_gem_vmap,
 	.vunmap = gma3600_gem_vunmap,
 	.mmap = gma3600_gem_mmap,
