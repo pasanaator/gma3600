@@ -9,7 +9,8 @@ not yet hardware tested. Resources stay pinned until reboot after sealing.
 
 Services **0.22.0** add [opt-in submission, completion and firmware
 cleanup](../../docs/SGX545-ACCELERATION.md#trusted-client-submission).
-The default configuration leaves rendering disabled. Only host simulations
+Services **0.23.0** add Intel client revision queries and per-file
+completion events. The default configuration leaves rendering disabled. Only host simulations
 have exercised client submission. The accelerated desktop is still in development.
 Earlier checkpoint details follow.
 

@@ -58,6 +58,10 @@ struct sgx545_bridge_request {
 #define SGX545_CMD_RELEASE_MAP      27U
 #define SGX545_CMD_CONNECT          12U
 #define SGX545_CMD_DISCONNECT       13U
+#define SGX545_CMD_MISC_INFO        38U
+#define SGX545_CMD_EVENT_WAIT       69U
+#define SGX545_CMD_EVENT_OPEN       70U
+#define SGX545_CMD_EVENT_CLOSE      71U
 #define SGX545_CMD_INIT_CONNECT     67U
 #define SGX545_CMD_ALLOC_SHARED     63U
 #define SGX545_CMD_FREE_SHARED      64U
@@ -202,6 +206,19 @@ struct sgx545_internal_info_out {
 #define SGX545_MISC_DRIVER 2U
 #define SGX545_DDK_VERSION 0x10711U
 #define SGX545_DDK_BUILD 862890U
+#define SGX545_EVENT_PRESENT 8U
+#define SGX545_VERSION_PRESENT 16U
+#define SGX545_EVENT_TIMEOUT 9U
+struct sgx545_event32 {
+	char name[52];
+	__u32 token;
+};
+struct sgx545_services_misc32 {
+	__u32 flags_or_error, request, present;
+	__u32 timer[4], gates[2], text, capacity;
+	struct sgx545_event32 event;
+	__u32 connection, version[4], cache[5];
+};
 struct sgx545_misc32 {
 	__u32 request, padding;
 	union {

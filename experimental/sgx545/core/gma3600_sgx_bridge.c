@@ -13,6 +13,7 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
 #include "services_headers.h"
 #include "mutex.h"
 #include "lock.h"
@@ -98,6 +99,8 @@ struct gma_sgx_bridge {
 	struct gma_sgx_buffers *buffers;
 	struct gma_sgx_stage *stage;
 	u32 client_contexts;
+	wait_queue_head_t event_wait;
+	u64 event_sequence;
 	u32 next_token;
 	bool online, registered, native_bm;
 };
@@ -137,6 +140,11 @@ struct gma_sgx_file {
 	IMG_HANDLE memory_context;
 	u32 context_token, client_heap_count;
 	bool counted, closed, live_client;
+	u32 event_token;
+	struct {
+		u64 seen;
+		u32 token;
+	} events[16];
 	IMG_HANDLE heap_handles[SGX545_MAX_HEAPS];
 	struct sgx545_init_info_out init_info;
 	u32 heap_count;
@@ -1418,6 +1426,7 @@ static int stage_live(struct gma_sgx_file *f, struct sgx545_live_boot *message,
 static int backend_disconnect(void *ctx)
 {
 	struct gma_sgx_file *f = ctx;
+	unsigned int i;
 	int ret;
 
 	if (f->live_client && f->memory_context) {
@@ -1458,6 +1467,12 @@ static int backend_disconnect(void *ctx)
 	}
 	f->handles = NULL;
 	f->service_handle = f->device_handle = NULL;
+	if (f->event_token) {
+		f->event_token = 0;
+		for (i = 0; i < ARRAY_SIZE(f->events); i++)
+			WRITE_ONCE(f->events[i].token, 0);
+		wake_up_interruptible_all(&f->bridge->event_wait);
+	}
 	if (f->counted)
 		f->bridge->stats.connections--;
 	f->counted = false;
@@ -1769,6 +1784,154 @@ static bool bridge_services_blocked(struct gma_sgx_file *f, u32 command)
 	return b->stats.native_bindings && command != SGX545_CMD_DISCONNECT;
 }
 
+/* Called with only b->lock held. The caller owns a file reference across
+ * waits. Keep all notification state separate from native DDK handles. */
+static int bridge_misc_info(struct gma_sgx_file *f, const struct sgx545_bridge_request *r,
+			    const struct sgx545_bridge_ops *ops)
+{
+	static const char version[] = "1.7.17.862890";
+	static const char name[] = "PVRSRV_GLOBAL_EVENTOBJECT";
+	struct sgx545_services_misc32 in, out = {0};
+	int ret;
+
+	if (r->in_size != sizeof(in) || r->out_size != sizeof(out))
+		return -EINVAL;
+	ret = ops->copy_in(f, &in, r->param_in, sizeof(in));
+	if (ret)
+		return ret;
+	/* Timer and clock-gate mappings are unavailable. Reject cache actions,
+	 * reset requests and memory-statistics operations rather than faking them. */
+	if (in.request & ~(3U | SGX545_EVENT_PRESENT | SGX545_VERSION_PRESENT))
+		return -EOPNOTSUPP;
+	out.request = in.request;
+	if (in.request & SGX545_VERSION_PRESENT) {
+		out.version[0] = SGX545_DDK_VERSION >> 16;
+		out.version[1] = (SGX545_DDK_VERSION >> 8) & 255U;
+		out.version[2] = SGX545_DDK_VERSION & 255U;
+		out.version[3] = SGX545_DDK_BUILD;
+		out.present |= SGX545_VERSION_PRESENT;
+		if (in.text) {
+			if (in.capacity < sizeof(version))
+				return -ENOSPC;
+			if ((u64)in.text + sizeof(version) > (1ULL << 32))
+				return -EFAULT;
+			ret = ops->copy_out(f, in.text, version, sizeof(version));
+			if (ret)
+				return ret;
+			out.text = in.text;
+			out.capacity = in.capacity;
+		}
+	}
+	if (in.request & SGX545_EVENT_PRESENT) {
+		out.event.token = f->event_token;
+		if (!out.event.token) {
+			ret = new_token(f->bridge, &out.event.token);
+			if (ret)
+				return ret;
+		}
+		memcpy(out.event.name, name, sizeof(name));
+		out.present |= SGX545_EVENT_PRESENT;
+	}
+	ret = ops->copy_out(f, r->param_out, &out, sizeof(out));
+	if (!ret && out.event.token)
+		f->event_token = out.event.token;
+	return ret;
+}
+
+static int bridge_event_request(struct gma_sgx_file *f, const struct sgx545_bridge_request *r,
+				const struct sgx545_bridge_ops *ops)
+{
+	struct gma_sgx_bridge *b = f->bridge;
+	u32 cmd = r->bridge_id & 255U, in[15], out[2] = {0}, token, size;
+	unsigned int i;
+	int ret;
+
+	if ((r->bridge_id & ~255U) != SGX545_COMMAND_BASE)
+		return -EINVAL;
+	if (!f->live_client || !render_available(f))
+		return -EACCES;
+	if (!f->session.services || r->services != f->session.services)
+		return -ENOENT;
+	if (cmd == SGX545_CMD_MISC_INFO)
+		return bridge_misc_info(f, r, ops);
+	if (!f->event_token)
+		return -ENOENT;
+	switch (cmd) {
+	case SGX545_CMD_EVENT_OPEN:
+		size = sizeof(struct sgx545_event32);
+		if (r->out_size != sizeof(out))
+			return -EINVAL;
+		break;
+	case SGX545_CMD_EVENT_CLOSE:
+		size = sizeof(in);
+		break;
+	case SGX545_CMD_EVENT_WAIT:
+		size = 8;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+	if (r->in_size != size || (r->out_size != 4 && r->out_size != sizeof(out)))
+		return -EINVAL;
+	ret = ops->copy_in(f, in, r->param_in, size);
+	if (ret)
+		return ret;
+	if (cmd != SGX545_CMD_EVENT_WAIT && in[13] != f->event_token)
+		return -ENOENT;
+	if (cmd == SGX545_CMD_EVENT_OPEN) {
+		for (i = 0; i < ARRAY_SIZE(f->events); i++)
+			if (!f->events[i].token)
+				break;
+		if (i == ARRAY_SIZE(f->events))
+			return -ENOSPC;
+		ret = new_token(b, &out[0]); /* OPEN places the error last. */
+		if (ret)
+			return ret;
+		ret = ops->copy_out(f, r->param_out, out, sizeof(out));
+		if (!ret) {
+			f->events[i].seen = b->event_sequence;
+			WRITE_ONCE(f->events[i].token, out[0]);
+		}
+		return ret;
+	}
+	token = cmd == SGX545_CMD_EVENT_CLOSE ? in[14] : in[1];
+	for (i = 0; i < ARRAY_SIZE(f->events); i++)
+		if (f->events[i].token == token)
+			break;
+	if (!token || i == ARRAY_SIZE(f->events))
+		return -ENOENT;
+	if (cmd == SGX545_CMD_EVENT_CLOSE) {
+		ret = ops->copy_out(f, r->param_out, out, r->out_size);
+		if (!ret) {
+			WRITE_ONCE(f->events[i].token, 0);
+			wake_up_interruptible_all(&b->event_wait);
+		}
+		return ret;
+	}
+	if (f->events[i].seen == b->event_sequence) {
+		u64 seen = b->event_sequence;
+		long waited;
+
+		mutex_unlock(&b->lock);
+		waited = wait_event_interruptible_timeout(b->event_wait,
+			READ_ONCE(b->event_sequence) != seen || !READ_ONCE(b->online) ||
+			READ_ONCE(f->events[i].token) != token, msecs_to_jiffies(100));
+		mutex_lock(&b->lock);
+		if (waited < 0)
+			return waited;
+		if (!b->online || !render_available(f))
+			return -ENODEV;
+		if (f->events[i].token != token || f->session.services != r->services)
+			return -ENOENT;
+		if (b->event_sequence == seen)
+			out[0] = SGX545_EVENT_TIMEOUT;
+	}
+	ret = ops->copy_out(f, r->param_out, out, r->out_size);
+	if (!ret && !out[0])
+		f->events[i].seen = b->event_sequence;
+	return ret;
+}
+
 static long bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct gma_sgx_file *f = file->private_data;
@@ -1855,6 +2018,11 @@ static long bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = -ENODEV;
 	} else if (bridge_services_blocked(f, request.bridge_id & 255)) {
 		ret = -EBUSY;
+	} else if (request.bridge_id == SGX545_COMMAND(SGX545_CMD_MISC_INFO) ||
+		   request.bridge_id == SGX545_COMMAND(SGX545_CMD_EVENT_OPEN) ||
+		   request.bridge_id == SGX545_COMMAND(SGX545_CMD_EVENT_WAIT) ||
+		   request.bridge_id == SGX545_COMMAND(SGX545_CMD_EVENT_CLOSE)) {
+		ret = bridge_event_request(f, &request, &bridge_ops);
 	} else {
 		LinuxLockMutexNested(&gPVRSRVLock, PVRSRV_LOCK_CLASS_BRIDGE);
 		ret = sgx545_bridge_execute(&f->session, &bridge_ops, f, &request);
@@ -1910,7 +2078,8 @@ static void bridge_stop(void *data)
 		b->registered = false;
 	}
 	mutex_lock(&b->lock);
-	b->online = false;
+	WRITE_ONCE(b->online, false);
+	wake_up_interruptible_all(&b->event_wait);
 	if (b->stage && b->stage->live) {
 		gma_sgx_live_detach(b->stage->live);
 		gma_sgx_live_result(b->stage->live, &b->stats.live);
@@ -1957,6 +2126,7 @@ int gma3600_sgx_bridge_register(struct device *dev, struct gma_sgx_bridge **resu
 	b->native_bm = gma3600_sgx_native_bm_enabled();
 	kref_init(&b->ref);
 	mutex_init(&b->lock);
+	init_waitqueue_head(&b->event_wait);
 	INIT_LIST_HEAD(&b->files);
 	b->buffers = gma_sgx_buffers_create();
 	if (!b->buffers) {

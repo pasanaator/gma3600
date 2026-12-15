@@ -311,7 +311,20 @@ static void mutex_init(struct mutex *m) { m->locked = 0; }
 static void mutex_lock(struct mutex *m) { assert(!m->locked); m->locked = 1; }
 static int mutex_trylock(struct mutex *m) { if (m->locked) return 0; m->locked = 1; return 1; }
 static void mutex_unlock(struct mutex *m) { assert(m->locked); m->locked = 0; }
+typedef unsigned wait_queue_head_t;
+#define init_waitqueue_head(q) (*(q)=0)
+#define wake_up_interruptible_all(q) ((*(q))++)
+#define msecs_to_jiffies(ms) (ms)
 static struct mutex gPVRSRVLock;
+static unsigned wait_action;
+#define wait_event_interruptible_timeout(queue,condition,timeout) ({ \
+    assert(!b->lock.locked && !gPVRSRVLock.locked && (timeout)==100); \
+    assert(!(condition)); \
+    if (wait_action==1) b->event_sequence++; \
+    if (wait_action==2) f->events[i].token=0; \
+    if (wait_action==3) b->online=false; \
+    wait_action==4 ? -EINTR : !!(condition); \
+})
 #define PVRSRV_LOCK_CLASS_BRIDGE 1
 static void LinuxLockMutexNested(struct mutex *m, int cls) { mutex_lock(m); }
 static void LinuxUnLockMutex(struct mutex *m) { mutex_unlock(m); }
@@ -549,6 +562,11 @@ static struct sgx545_alloc_device_out sync_reply;
 static int client_copy_out(void *ctx, __u64 dst, const void *src, u32 bytes)
 {
     if (!dst || dst == 0x6000) return -EFAULT;
+    if (dst == 0x8000) {
+        assert(bytes==sizeof("1.7.17.862890"));
+        assert(!memcmp(src,"1.7.17.862890",bytes));
+        return 0;
+    }
     if (dst == 0x4000) {
         assert(bytes == sizeof(struct sgx545_misc32));
         memcpy(client_image, src, bytes);
@@ -845,6 +863,81 @@ static void client_sgx_misc(struct gma_sgx_file *f, struct gma_sgx_file *other)
     assert(client_request(f,97,in,12,reply,4)==-EFAULT);
     assert(!memcmp(fw->sample.words,sample,sizeof(sample)));
 }
+static int event_request(struct gma_sgx_file *f, u32 cmd, const void *input, u32 bytes,
+                         void *output, u32 reply_bytes)
+{
+    const struct sgx545_bridge_ops ops = {.copy_in=client_copy_in, .copy_out=client_copy_out};
+    struct sgx545_bridge_request r = {
+        .param_in=(uintptr_t)input, .param_out=(uintptr_t)output,
+        .in_size=bytes, .out_size=reply_bytes,
+        .bridge_id=SGX545_COMMAND(cmd), .services=f->session.services,
+    };
+    int ret;
+    mutex_lock(&f->bridge->lock);
+    ret=bridge_event_request(f,&r,&ops);
+    mutex_unlock(&f->bridge->lock);
+    return ret;
+}
+static u32 client_events(struct gma_sgx_file *f, struct gma_sgx_file *other)
+{
+    struct sgx545_services_misc32 in, out;
+    u32 reply[2]={42,42}, close[15]={0}, wait[2]={0}, handles[16];
+    unsigned i;
+    memset(&in,0xff,sizeof(in));
+    in.request=0x80000000U;
+    assert(event_request(f,38,&in,140,&out,140)==-EOPNOTSUPP);
+    in.request=32;
+    assert(event_request(f,38,&in,140,&out,140)==-EOPNOTSUPP);
+    in.request=27;
+    assert(event_request(f,38,&in,140,&out,140)==-EFAULT);
+    in.text=0x8000;
+    in.capacity=5;
+    assert(event_request(f,38,&in,140,&out,140)==-ENOSPC);
+    in.capacity=256;
+    assert(event_request(f,38,&in,136,&out,140)==-EINVAL);
+    assert(event_request(f,38,&in,140,NULL,140)==-EFAULT && !f->event_token);
+    assert(!event_request(f,38,&in,140,&out,140));
+    assert(!out.flags_or_error && out.present==24 && out.request==27 && out.text==0x8000);
+    assert(!memcmp(out.version,(u32[4]){1,7,17,862890},16));
+    assert(!memcmp(out.timer,(u32[4]){0},16) && !out.connection && !out.cache[2]);
+    assert(out.event.token && !strcmp(out.event.name,"PVRSRV_GLOBAL_EVENTOBJECT"));
+    close[13]=out.event.token;
+    assert(!event_request(other,38,&in,140,&out,140) && out.event.token!=close[13]);
+    assert(event_request(f,70,&out.event,56,reply,8)==-ENOENT);
+    assert(!event_request(f,38,&in,140,&out,140) && out.event.token==close[13]);
+    assert(event_request(f,70,&out.event,56,NULL,8)==-EFAULT);
+    assert(event_request(f,70,&out.event,56,reply,4)==-EINVAL);
+    for (i=0;i<16;i++) {
+        assert(!event_request(f,70,&out.event,56,reply,8) && reply[0] && !reply[1]);
+        handles[i]=reply[0];
+    }
+    assert(event_request(f,70,&out.event,56,reply,8)==-ENOSPC);
+    wait[1]=handles[0];
+    assert(event_request(other,69,wait,8,reply,8)==-ENOENT);
+    assert(!event_request(f,69,wait,8,reply,8) && reply[0]==9 && !reply[1]);
+    wait_action=4;
+    assert(event_request(f,69,wait,8,reply,8)==-EINTR);
+    wait_action=1;
+    assert(!event_request(f,69,wait,8,reply,8) && !reply[0]);
+    wait_action=0;
+    assert(!event_request(f,69,wait,8,reply,8) && reply[0]==9);
+    wait[1]=handles[1];
+    assert(event_request(f,69,wait,8,NULL,8)==-EFAULT);
+    assert(!event_request(f,69,wait,8,reply,4) && !reply[0]);
+    wait_action=3;
+    assert(event_request(f,69,wait,8,reply,8)==-ENODEV);
+    f->bridge->online=true;
+    wait_action=2;
+    assert(event_request(f,69,wait,8,reply,8)==-ENOENT);
+    wait_action=0;
+    for (i=2;i<16;i++) {
+        close[14]=handles[i];
+        assert(event_request(f,71,close,60,NULL,8)==-EFAULT);
+        assert(!event_request(f,71,close,60,reply,8) && !reply[0]);
+        assert(event_request(f,71,close,60,reply,8)==-ENOENT);
+    }
+    return handles[0];
+}
 static void client_live_submission(void)
 {
     struct device dev = {0};
@@ -897,6 +990,7 @@ static void client_live_submission(void)
     assert(!new_token(b,&f->session.device) && !new_token(b,&other->session.device));
     reg[1]=f->session.device;
     client_sgx_misc(f,other);
+    u32 wait[2]={0,client_events(f,other)};
     {
         u32 release[62] = {0, f->session.device};
         struct sgx545_client_info_out info;
@@ -946,6 +1040,8 @@ static void client_live_submission(void)
     assert(render_commit(&plan)==-EAGAIN && !counter->read_pending && !ta->control);
     counter->write_pending=0;
     assert(!client_request(f,86,(const u32 *)k,564,reply,4) && !reply[0]);
+    assert(!event_request(f,69,wait,8,reply,8) && !reply[0]);
+    assert(!event_request(f,69,wait,8,reply,8) && reply[0]==9);
     assert(live.issued==1 && ta->control==1 && ta->ta_count==1 && !ta->d3_count);
     assert(ta->ta[0].address==render.address+68 && ta->ta[0].value==1);
     assert(counter->read_pending==1 && counter->write_pending==1);
@@ -977,8 +1073,11 @@ static void client_live_submission(void)
     memset(&request,0,sizeof(request));
     k->device=f->session.device; k->context=ctx.context; k->data[1]=render.address;
     k->ccb=ccb.kernel_mem; k->first=k->last=1;
+    assert(!event_request(f,69,wait,8,reply,8) && !reply[0]);
+    u64 before=b->event_sequence;
     fail_completion=true;
     assert(client_request(f,86,(const u32 *)k,564,reply,4)==-ETIMEDOUT && live.job_error);
+    assert(b->event_sequence==before);
     assert(!render_available(f) && backend_disconnect(f)==-EBUSY && bm_live==3);
     /* Fixture-only reset so ASan can account for the retained memory. */
     fail_completion=false; live.job_error=0;

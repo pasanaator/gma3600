@@ -5,8 +5,11 @@
 VGA responsiveness during that boot was not checked. Services **0.20.0** add
 an opt-in [fixed firmware identity/ABI-size query](docs/SGX545-FIRMWARE-INFO.md)
 after boot, using the existing private transport **0.11.0**. That new query is
-not yet hardware tested. Rendering remains disabled and resources stay pinned
-until reboot after sealing. Earlier checkpoint details follow.
+not yet hardware tested. Services **0.23.0** include [opt-in client submission,
+firmware fences and completion events](docs/SGX545-ACCELERATION.md#trusted-client-submission).
+Rendering is disabled by default. Only host simulations have exercised
+submission so far. Sealed resources stay pinned until reboot.
+Earlier checkpoint details follow.
 
 
 Development status: version 1.0.4 has user-confirmed visible VGA test patterns at

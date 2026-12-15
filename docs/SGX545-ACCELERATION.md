@@ -269,6 +269,17 @@ including any zero fields. The separate driver revision describes the
 translated Intel 1.7.17 build 862890 ABI with the checked boot options.
 No client can select a firmware destination or initiate a debug operation.
 
+Services 0.23.0 support the Intel global event and version fields of
+command 38. Timer and clock-gate mappings stay absent. Requests that
+would perform a cache operation or reset are rejected. Commands 69–71
+wait on, open and close per-file subscriptions to the completion event.
+Each of up to 16 subscriptions tracks its own last observed job. A successful
+TA or transfer advances the sequence after its private fences complete.
+Waiting drops the bridge lock for up to 100 ms. A timeout returns the
+Intel timeout code, and closing a subscription invalidates its token.
+An event can coalesce multiple jobs and cannot prove that a particular
+buffer is ready or that a frame reached the screen.
+
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop
 OpenGL version it requires. The historical Intel i386 userspace exposes GLES2.

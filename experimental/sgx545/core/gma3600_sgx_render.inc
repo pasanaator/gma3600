@@ -370,6 +370,14 @@ static int render_execute(struct gma_sgx_file *f, struct gma_sgx_render_plan *pl
 	ret = gma_sgx_live_execute(f->bridge->stage->live, &job);
 	if (job.sequence)
 		hw->submitted = true;
+	if (!ret) {
+		struct gma_sgx_bridge *b = f->bridge;
+
+		/* One notification per completed job. Neither command publication
+		 * nor firmware consumption alone can wake a successful waiter. */
+		WRITE_ONCE(b->event_sequence, b->event_sequence + 1);
+		wake_up_interruptible_all(&b->event_wait);
+	}
 	if (!ret && job.type == GMA_SGX_JOB_TA)
 		hw->scene_limit = last ? 0 : f->bridge->next_token;
 	return ret;

@@ -365,4 +365,4 @@ module_init(gma_sgx_init);
 module_exit(gma_sgx_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("SGX545 CPU services and opt-in polling firmware diagnostics; no rendering");
-MODULE_VERSION("0.22.0");
+MODULE_VERSION("0.23.0");

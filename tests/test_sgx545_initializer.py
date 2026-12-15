@@ -154,7 +154,7 @@ class InitializerTests(unittest.TestCase):
             path, status = self.target(root)
             self.write_status(path, status)
             self.assertEqual(runner.check_capture_target(root, "x86_64", 0)["services_version"], "0.20.0")
-            for version in ("0.21.0", "0.22.0"):
+            for version in ("0.21.0", "0.22.0", "0.23.0"):
                 (root / "module/gma3600_sgx_services/version").write_text(version + "\n")
                 self.assertEqual(runner.check_capture_target(root, "x86_64", 0)["services_version"], version)
             for key, value in (("init_ran", "1"), ("gpu_execution", "enabled"), ("pages_live", "24"),

@@ -23,6 +23,7 @@ def main():
     for signature in (
         "static int new_token(", "static bool render_available(", "static int backend_connect(",
         "static int backend_client_info(", "static int backend_sgx_misc(",
+        "static int bridge_misc_info(", "static int bridge_event_request(",
         "static int backend_init_connect(", "static int backend_init_abort(",
         "static int backend_release_init_info(", "static int cache_heaps(", "static int backend_init_info(",
         "static int backend_destroy_context(", "static int backend_create_context(", "static int backend_heap_info(",

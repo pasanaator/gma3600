@@ -19,6 +19,25 @@ _Static_assert(PVRSRV_BRIDGE_CREATE_DEVMEMCONTEXT == SGX545_COMMAND(SGX545_CMD_C
 _Static_assert(PVRSRV_BRIDGE_SGX_GETCLIENTINFO == SGX545_COMMAND(SGX545_CMD_CLIENT_INFO), "client info");
 _Static_assert(PVRSRV_BRIDGE_SGX_RELEASECLIENTINFO == SGX545_COMMAND(SGX545_CMD_RELEASE_CLIENT), "release client");
 _Static_assert(PVRSRV_BRIDGE_SGX_GETINTERNALDEVINFO == SGX545_COMMAND(SGX545_CMD_INTERNAL_INFO), "internal info");
+_Static_assert(PVRSRV_BRIDGE_GET_MISC_INFO == SGX545_COMMAND(SGX545_CMD_MISC_INFO), "services misc");
+_Static_assert(PVRSRV_BRIDGE_EVENT_OBJECT_OPEN == SGX545_COMMAND(SGX545_CMD_EVENT_OPEN), "open event");
+_Static_assert(PVRSRV_BRIDGE_EVENT_OBJECT_WAIT == SGX545_COMMAND(SGX545_CMD_EVENT_WAIT), "wait event");
+_Static_assert(PVRSRV_BRIDGE_EVENT_OBJECT_CLOSE == SGX545_COMMAND(SGX545_CMD_EVENT_CLOSE), "close event");
+_Static_assert(PVRSRV_ERROR_TIMEOUT == SGX545_EVENT_TIMEOUT, "timeout code");
+_Static_assert(PVRSRV_MISC_INFO_GLOBALEVENTOBJECT_PRESENT == SGX545_EVENT_PRESENT, "event flag");
+_Static_assert(PVRSRV_MISC_INFO_DDKVERSION_PRESENT == SGX545_VERSION_PRESENT, "version flag");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_GET_MISC_INFO) == sizeof(struct sgx545_services_misc32), "misc request");
+_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_GET_MISC_INFO) == sizeof(struct sgx545_services_misc32), "misc response");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_GET_MISC_INFO, sMiscInfo) == 4, "misc result");
+_Static_assert(__builtin_offsetof(PVRSRV_MISC_INFO, pszMemoryStr) == 32, "version string");
+_Static_assert(__builtin_offsetof(PVRSRV_MISC_INFO, sGlobalEventObject) == 40, "event object");
+_Static_assert(__builtin_offsetof(PVRSRV_MISC_INFO, aui32DDKVersion) == 100, "version vector");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_EVENT_OBJECT_OPEN) == 56, "event open payload");
+_Static_assert(__builtin_offsetof(PVRSRV_EVENTOBJECT, hOSEventKM) == 52, "event handle");
+_Static_assert(sizeof(PVRSRV_BRIDGE_OUT_EVENT_OBJECT_OPEN) == 8, "event open result");
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_OUT_EVENT_OBJECT_OPEN, eError) == 4, "event open error");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_EVENT_OBJECT_WAIT) == 8, "event wait payload");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_EVENT_OBJECT_CLOSE) == 60, "event close payload");
 _Static_assert(PVRSRV_BRIDGE_SGX_GETMISCINFO == SGX545_COMMAND(SGX545_CMD_SGX_MISC), "SGX misc command");
 _Static_assert(sizeof(PVRSRV_BRIDGE_IN_SGXGETMISCINFO) == 12, "SGX query");
 #ifdef SGX545_ORIGINAL_INTEL
