@@ -23,7 +23,8 @@ def mesa_environment(root):
     # a renderer override, a preload or a global library search path.
     env = {k: os.environ[k] for k in ("DISPLAY", "HOME", "XAUTHORITY", "XDG_RUNTIME_DIR")
            if k in os.environ}
-    env.update(PATH="/usr/bin:/bin", LC_ALL="C", LD_LIBRARY_PATH=str(lib),
+    env.update(PATH="/usr/bin:/bin", LC_ALL="C", __GLX_VENDOR_LIBRARY_NAME="mesa",
+               LD_LIBRARY_PATH=str(lib),
                LIBGL_DRIVERS_PATH=str(lib / "dri"), GBM_BACKENDS_PATH=str(lib / "gbm"),
                __EGL_VENDOR_LIBRARY_FILENAMES=str(root / "egl.json"))
     return env

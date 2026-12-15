@@ -18,9 +18,17 @@ KERNEL = "6.12.117+deb13-amd64"
 PATCHES = ROOT / "experimental/sgx545/open/patches"
 
 
-def prepare(source, out, run):
+def prepare(source, out, run, offline=False):
     if not source.exists():
+        if offline:
+            raise ValueError("Missing offline source")
         run(["git", "init", "-q", source])
+    check = subprocess.run(["git", "--no-replace-objects", "-C", source, "cat-file", "-e",
+                            SOURCE_COMMIT + "^{commit}"], stderr=subprocess.DEVNULL,
+                           env=dict(os.environ, GIT_NO_LAZY_FETCH="1"))
+    if check.returncode:
+        if offline:
+            raise ValueError("Missing pinned source commit in offline cache")
         run(["git", "-C", source, "fetch", "--depth=1", UPSTREAM, SOURCE_COMMIT])
     with tempfile.TemporaryDirectory(dir=out) as directory:
         work = Path(directory)
@@ -48,7 +56,7 @@ def prepare(source, out, run):
     shutil.copyfile(out / "render/include/drm/gma500_sgx.h", host / "include/drm/gma500_sgx.h")
 
 
-def build(source, kdir, out, jobs):
+def build(source, kdir, out, jobs, offline=False):
     if (kdir / "include/config/kernel.release").read_text().strip() != KERNEL:
         raise ValueError(f"Expected Debian headers {KERNEL}")
     config = (kdir / ".config").read_text().splitlines()
@@ -67,7 +75,7 @@ def build(source, kdir, out, jobs):
                 print("+", *args, file=log, flush=True)
                 subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, check=True, **kwargs)
 
-            prepare(source, out, run)
+            prepare(source, out, run, offline)
             targets = (("host", "gma3600", ["SGX_HOST=1", "SGX_OPEN_HOST=1"], b"parm=sgx_open:"),
                        ("render", "powervr_sgx", ["CONFIG_DRM_POWERVR_SGX=m",
                          "CONFIG_DRM_POWERVR_SGX_GMA500=y", "KCFLAGS=-DCONFIG_DRM_POWERVR_SGX_GMA500=1"],
