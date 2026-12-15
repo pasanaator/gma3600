@@ -65,6 +65,7 @@ struct sgx545_bridge_request {
 #define SGX545_CMD_CLIENT_INFO      83U
 #define SGX545_CMD_RELEASE_CLIENT   84U
 #define SGX545_CMD_INTERNAL_INFO    85U
+#define SGX545_CMD_SGX_MISC         97U
 #define SGX545_CMD_INIT_INFO        98U
 #define SGX545_CMD_REGISTER_RENDER     103U
 #define SGX545_CMD_UNREGISTER_RENDER   105U
@@ -193,6 +194,23 @@ struct sgx545_client_info_out {
 };
 struct sgx545_internal_info_out {
 	__u32 flags, host_control, force_pt_off, error;
+};
+
+/* Original release profile, without firmware debug or breakpoint fields. */
+#define SGX545_MISC_CLOCK 0U
+#define SGX545_MISC_FIRMWARE 1U
+#define SGX545_MISC_DRIVER 2U
+#define SGX545_DDK_VERSION 0x10711U
+#define SGX545_DDK_BUILD 862890U
+struct sgx545_misc32 {
+	__u32 request, padding;
+	union {
+		__u32 clock_hz;
+		__u32 features[7];
+		struct {
+			__u32 revision, core_id, version, build, sw_id, sw_revision, options;
+		};
+	};
 };
 
 /* Audited Intel 20120717 release initializer layout: i386, SGX545, HWPERF,
@@ -350,6 +368,7 @@ struct sgx545_bridge_ops {
 	int (*submit)(void *ctx, __u32 command, const struct sgx545_submission *input);
 	int (*client_info)(void *ctx, struct sgx545_client_info_out *client,
 			   struct sgx545_internal_info_out *internal);
+	int (*sgx_misc)(void *ctx, struct sgx545_misc32 *info);
 };
 
 /* Backend: zero=success, positive=DDK error, negative=Linux errno.

@@ -239,6 +239,35 @@ static int backend_client_info(void *ctx, struct sgx545_client_info_out *client,
 	return 0;
 }
 
+static int backend_sgx_misc(void *ctx, struct sgx545_misc32 *info)
+{
+	struct gma_sgx_file *f = ctx;
+	struct gma_sgx_stage *stage = f->bridge->stage;
+
+	if (!f->live_client || !render_available(f))
+		return -EACCES;
+	switch (info->request) {
+	case SGX545_MISC_CLOCK:
+		/* The first union word is the nominal timing used during reset. */
+		info->clock_hz = SYS_SGX_CLOCK_SPEED;
+		break;
+	case SGX545_MISC_FIRMWARE:
+		/* Only the seven feature words of the sealed GETMISCINFO sample.
+		 * No additional kick or exposure of the shared firmware buffer. */
+		memcpy(info->features, &stage->live->info.sample.words[1], sizeof(info->features));
+		break;
+	case SGX545_MISC_DRIVER:
+		/* This describes the translated Intel client ABI, not the firmware. */
+		info->version = SGX545_DDK_VERSION;
+		info->build = SGX545_DDK_BUILD;
+		info->options = stage->boot_info.build_options;
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+	return 0;
+}
+
 static int backend_enumerate(void *ctx, struct sgx545_enumerate_out *out)
 {
 	PVRSRV_DEVICE_IDENTIFIER ids[PVRSRV_MAX_DEVICES];
@@ -1504,6 +1533,7 @@ static const struct sgx545_bridge_ops bridge_ops = {
 	.register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
 	.submit = backend_submit,
 	.client_info = backend_client_info,
+	.sgx_misc = backend_sgx_misc,
 };
 
 static void bridge_free(struct kref *ref)

@@ -19,6 +19,25 @@ _Static_assert(PVRSRV_BRIDGE_CREATE_DEVMEMCONTEXT == SGX545_COMMAND(SGX545_CMD_C
 _Static_assert(PVRSRV_BRIDGE_SGX_GETCLIENTINFO == SGX545_COMMAND(SGX545_CMD_CLIENT_INFO), "client info");
 _Static_assert(PVRSRV_BRIDGE_SGX_RELEASECLIENTINFO == SGX545_COMMAND(SGX545_CMD_RELEASE_CLIENT), "release client");
 _Static_assert(PVRSRV_BRIDGE_SGX_GETINTERNALDEVINFO == SGX545_COMMAND(SGX545_CMD_INTERNAL_INFO), "internal info");
+_Static_assert(PVRSRV_BRIDGE_SGX_GETMISCINFO == SGX545_COMMAND(SGX545_CMD_SGX_MISC), "SGX misc command");
+_Static_assert(sizeof(PVRSRV_BRIDGE_IN_SGXGETMISCINFO) == 12, "SGX query");
+#ifdef SGX545_ORIGINAL_INTEL
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGXGETMISCINFO, psMiscInfo) == 8, "nested query");
+#else
+_Static_assert(__builtin_offsetof(PVRSRV_BRIDGE_IN_SGXGETMISCINFO, hMiscInfo) == 8, "nested query");
+#endif
+_Static_assert(sizeof(PVRSRV_BRIDGE_RETURN) == 8, "status and pointer");
+_Static_assert(sizeof(SGX_MISC_INFO) == sizeof(struct sgx545_misc32), "SGX misc");
+_Static_assert(__builtin_offsetof(SGX_MISC_INFO, uData) == 8, "feature offset");
+_Static_assert(sizeof(PVRSRV_SGX_MISCINFO_FEATURES) == 28, "seven feature words");
+_Static_assert(SGX_MISC_INFO_REQUEST_CLOCKSPEED == SGX545_MISC_CLOCK, "clock selector");
+_Static_assert(SGX_MISC_INFO_REQUEST_SGXREV == SGX545_MISC_FIRMWARE, "firmware selector");
+_Static_assert(SGX_MISC_INFO_REQUEST_DRIVER_SGXREV == SGX545_MISC_DRIVER, "client ABI selector");
+#ifdef SGX545_ORIGINAL_INTEL
+#include "pvrversion.h"
+_Static_assert(((PVRVERSION_MAJ << 16) | (PVRVERSION_MIN << 8) | PVRVERSION_BRANCH) ==
+               SGX545_DDK_VERSION && PVRVERSION_BUILD == SGX545_DDK_BUILD, "Intel client ABI");
+#endif
 _Static_assert(sizeof(PVRSRV_BRIDGE_IN_GETCLIENTINFO) == 8, "client query");
 _Static_assert(sizeof(PVRSRV_BRIDGE_IN_GETINTERNALDEVINFO) == 8, "internal query");
 _Static_assert(sizeof(PVRSRV_BRIDGE_OUT_GETCLIENTINFO) == sizeof(struct sgx545_client_info_out), "client reply");

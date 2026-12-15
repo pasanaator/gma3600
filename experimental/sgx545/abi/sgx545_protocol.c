@@ -57,6 +57,46 @@ static int client_request_info(struct sgx545_session *s, const struct sgx545_bri
 	return ret;
 }
 
+static int sgx_misc_request(const struct sgx545_session *s, const struct sgx545_bridge_ops *ops,
+	void *ctx, const struct sgx545_bridge_request *r)
+{
+	struct sgx545_misc32 info = {0};
+	struct sgx545_handle_out reply = {0};
+	__u32 in[3];
+	int ret;
+
+	if (!ops->sgx_misc)
+		return -EOPNOTSUPP;
+	if (!s->services || s->services != r->services || !s->device || s->initializer)
+		return -ENOENT;
+	if (r->in_size != sizeof(in) || (r->out_size != 4 && r->out_size != sizeof(reply)))
+		return -EINVAL;
+	ret = ops->copy_in(ctx, in, r->param_in, sizeof(in));
+	if (ret)
+		return ret;
+	if (in[1] != s->device)
+		return -ENOENT;
+	if (!in[2] || (__u64)in[2] + sizeof(info) > (1ULL << 32))
+		return -EFAULT;
+	/* Read only the selector. Never import debug pointers or echo a union
+	 * supplied by the caller. The result is a separate, zeroed record. */
+	ret = ops->copy_in(ctx, &info.request, in[2], sizeof(info.request));
+	if (ret)
+		return ret;
+	if (info.request > SGX545_MISC_DRIVER)
+		return -EOPNOTSUPP;
+	ret = ops->sgx_misc(ctx, &info);
+	if (ret < 0)
+		return ret;
+	reply.error = ret;
+	if (!ret) {
+		ret = ops->copy_out(ctx, in[2], &info, sizeof(info));
+		if (ret)
+			return ret;
+	}
+	return ops->copy_out(ctx, r->param_out, &reply, r->out_size);
+}
+
 static int submit_request(const struct sgx545_session *s, const struct sgx545_bridge_ops *ops,
 	void *ctx, const struct sgx545_bridge_request *r, __u32 cmd)
 {
@@ -147,6 +187,8 @@ int sgx545_bridge_execute(struct sgx545_session *s,
 		return -EINVAL;
 	cmd = r->bridge_id & 0xffU;
 	switch (cmd) {
+	case SGX545_CMD_SGX_MISC:
+		return sgx_misc_request(s, ops, ctx, r);
 	case SGX545_CMD_CLIENT_INFO:
 	case SGX545_CMD_RELEASE_CLIENT:
 	case SGX545_CMD_INTERNAL_INFO:

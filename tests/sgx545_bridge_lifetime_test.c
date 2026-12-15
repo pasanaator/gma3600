@@ -12,6 +12,7 @@
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v) = (x))
+#define SYS_SGX_CLOCK_SPEED 400000000U
 #define CAP_SYS_RAWIO 17
 #define LOCKDOWN_PCI_ACCESS 4
 static bool rawio, lockdown, render_enabled;
@@ -540,6 +541,7 @@ static int client_copy_in(void *ctx, void *dst, __u64 src, u32 bytes)
         return 0;
     }
     if (src == 0x5000) return -EFAULT;
+    if (src == 0x6000) { memset(dst,0,bytes); return 0; }
     memcpy(dst, (void *)(uintptr_t)src, bytes);
     return 0;
 }
@@ -547,6 +549,11 @@ static struct sgx545_alloc_device_out sync_reply;
 static int client_copy_out(void *ctx, __u64 dst, const void *src, u32 bytes)
 {
     if (!dst || dst == 0x6000) return -EFAULT;
+    if (dst == 0x4000) {
+        assert(bytes == sizeof(struct sgx545_misc32));
+        memcpy(client_image, src, bytes);
+        return 0;
+    }
     if (dst == 0x7000) {
         assert(bytes == sizeof(sync_reply));
         memcpy(&sync_reply, src, bytes);
@@ -565,7 +572,7 @@ static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32
         .free_device = backend_free_device, .init_connect = backend_init_connect,
         .register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
         .submit = backend_submit,
-        .client_info = backend_client_info,
+        .client_info = backend_client_info, .sgx_misc = backend_sgx_misc,
     };
     struct sgx545_bridge_request r = {
         .param_in = (uintptr_t)input, .param_out = (uintptr_t)output,
@@ -793,6 +800,51 @@ static void client_submissions(struct gma_sgx_file *f, struct gma_sgx_file *othe
     assert(!client_request(f, 105, release, 16, reply, 4) && !bm_live);
 #undef SEND_TRANSFER
 }
+static void client_sgx_misc(struct gma_sgx_file *f, struct gma_sgx_file *other)
+{
+    struct gma_sgx_stage *stage = f->bridge->stage;
+    struct gma_sgx_firmware_info *fw = &stage->live->info;
+    struct sgx545_misc32 info;
+    u32 in[3] = {0, f->session.device, 0x4000}, reply[2] = {42,42};
+    const u32 sample[] = {3,0x1000d,0x1150000,0,0,0x80,0x1000d,0x60218,768};
+    u32 request;
+    memcpy(fw->sample.words,sample,sizeof(sample));
+    stage->boot_info.build_options=0x60218;
+    assert(client_request(other,97,in,12,reply,8)==-ENOENT);
+    assert(client_request(f,97,in,8,reply,8)==-EINVAL);
+    assert(client_request(f,97,in,12,reply,12)==-EINVAL);
+    for (request=0;request<=3;request++) {
+        memset(client_image,0xff,sizeof(client_image));
+        memcpy(client_image,&request,4);
+        if (request==3) {
+            assert(client_request(f,97,in,12,reply,8)==-EOPNOTSUPP);
+            break;
+        }
+        assert(!client_request(f,97,in,12,reply,8) && !reply[0] && !reply[1]);
+        memcpy(&info,client_image,sizeof(info));
+        assert(info.request==request && !info.padding && client_image[sizeof(info)]==0xff);
+        if (request==0)
+            assert(!memcmp(info.features,(u32[7]){400000000},28));
+        if (request==1)
+            assert(!memcmp(info.features,sample+1,28));
+        if (request==2)
+            assert(!memcmp(info.features,(u32[7]){0,0,0x10711,862890,0,0,0x60218},28));
+    }
+    memset(client_image,0,sizeof(client_image));
+    fw->mismatches=1;
+    assert(client_request(f,97,in,12,reply,4)==-EACCES);
+    fw->mismatches=0;
+    assert(client_request(f,97,in,12,NULL,4)==-EFAULT);
+    in[2]=0xffffffe0U;
+    assert(client_request(f,97,in,12,reply,4)==-EFAULT);
+    in[2]=0;
+    assert(client_request(f,97,in,12,reply,4)==-EFAULT);
+    in[2]=0x5000;
+    assert(client_request(f,97,in,12,reply,4)==-EFAULT);
+    in[2]=0x6000;
+    assert(client_request(f,97,in,12,reply,4)==-EFAULT);
+    assert(!memcmp(fw->sample.words,sample,sizeof(sample)));
+}
 static void client_live_submission(void)
 {
     struct device dev = {0};
@@ -844,6 +896,7 @@ static void client_live_submission(void)
     attach_device(f); attach_device(other);
     assert(!new_token(b,&f->session.device) && !new_token(b,&other->session.device));
     reg[1]=f->session.device;
+    client_sgx_misc(f,other);
     {
         u32 release[62] = {0, f->session.device};
         struct sgx545_client_info_out info;

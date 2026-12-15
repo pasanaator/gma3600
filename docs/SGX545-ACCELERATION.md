@@ -262,6 +262,13 @@ library path and the initializer directory. Do not install it system-wide.
 Its i386 syscall fixture runs under QEMU when available or on a kernel with
 IA32 support. Compatibility with the Intel EGL/GLES2 binaries remains untested.
 
+Command 97 accepts three read-only SGX queries from the live client. The
+clock is the nominal Cedarview timing used during reset. The SGX revision
+comes from the seven unmodified feature words of the sealed firmware query,
+including any zero fields. The separate driver revision describes the
+translated Intel 1.7.17 build 862890 ABI with the checked boot options.
+No client can select a firmware destination or initiate a debug operation.
+
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop
 OpenGL version it requires. The historical Intel i386 userspace exposes GLES2.

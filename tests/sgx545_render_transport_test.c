@@ -54,7 +54,7 @@ static int test(void)
 	CHECK(!forwarded);
 	for(i=0;i<256;i++) {
 		int allowed = i==0 || i==1 || (i>=3 && i<=7) || i==11 || i==12 || i==13 || i==27 ||
-			(i>=83 && i<=86) || i==96 || i==103 || i==105 || i==109 || i==110;
+			(i>=83 && i<=86) || i==96 || i==97 || i==103 || i==105 || i==109 || i==110;
 		wire.bridge_id=SGX545_COMMAND(i);
 		count=forwarded;
 		CHECK(drmCommandWrite(fd,0x12,&wire,28)==(allowed ? 0 : -95));
