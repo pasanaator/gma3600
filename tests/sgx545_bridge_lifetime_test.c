@@ -509,6 +509,28 @@ static int PVRSRVFreeHandleBase(PVRSRV_HANDLE_BASE *base)
 }
 
 #include "bridge_functions.inc"
+static u64 simulated_ns;
+static unsigned poll_action;
+static struct sgx545_sync_data32 *poll_counter;
+static struct gma_sgx_file *poll_owner;
+static struct gma_sgx_device_allocation *poll_sync;
+static u64 ktime_get_ns(void) { return simulated_ns; }
+#define dma_rmb() ((void)0)
+static int msleep_interruptible(unsigned ms)
+{
+    assert(ms==1 && !poll_owner->bridge->lock.locked && !gPVRSRVLock.locked);
+    simulated_ns+=1000000;
+    switch (poll_action) {
+    case 1:
+        poll_counter->read_complete=poll_counter->read_pending++;
+        poll_counter->write_complete=poll_counter->write_pending++;
+        break;
+    case 2: return 1;
+    case 3: poll_sync->binding.live=0; break;
+    default: break;
+    }
+    return 0;
+}
 #include "gma3600_sgx_render.inc"
 
 static void kfree(void *p)
@@ -874,7 +896,10 @@ static int event_request(struct gma_sgx_file *f, u32 cmd, const void *input, u32
     };
     int ret;
     mutex_lock(&f->bridge->lock);
-    ret=bridge_event_request(f,&r,&ops);
+    if (cmd==92)
+        ret=bridge_query_blits(f,&r,&ops);
+    else
+        ret=bridge_event_request(f,&r,&ops);
     mutex_unlock(&f->bridge->lock);
     return ret;
 }
@@ -937,6 +962,50 @@ static u32 client_events(struct gma_sgx_file *f, struct gma_sgx_file *other)
         assert(event_request(f,71,close,60,reply,8)==-ENOENT);
     }
     return handles[0];
+}
+static void client_blits(struct gma_sgx_file *f, struct gma_sgx_file *other,
+                         const struct sgx545_alloc_device_out *ccb,
+                         struct sgx545_sync_data32 *data)
+{
+    u32 in[4]={0,f->session.device,ccb->sync.handle,0}, reply[2]={42,42};
+    struct gma_sgx_device_allocation **slot=device_slot(f,ccb->kernel_mem);
+    assert(*slot && (*slot)->sync);
+    poll_counter=data;
+    poll_owner=f;
+    assert(event_request(other,92,in,16,reply,8)==-ENOENT);
+    assert(event_request(f,92,in,12,reply,8)==-EINVAL);
+    assert(event_request(f,92,in,16,reply,12)==-EINVAL);
+    assert(event_request(f,92,in,16,NULL,8)==-EFAULT);
+    assert(!event_request(f,92,in,16,reply,8) && !reply[0] && !reply[1]);
+    in[2]=ccb->kernel_mem;
+    assert(event_request(f,92,in,16,reply,8)==-ENOENT);
+    in[2]=ccb->sync.handle;
+    data->write_complete=UINT32_MAX;
+    assert(!event_request(f,92,in,16,reply,4) && reply[0]==15);
+    data->write_complete=0;
+    data->write_pending=UINT32_MAX;
+    assert(!event_request(f,92,in,16,reply,4) && !reply[0]);
+    data->read_pending=1;
+    assert(!event_request(f,92,in,16,reply,8) && reply[0]==15);
+    in[3]=2;
+    assert(event_request(f,92,in,16,reply,8)==-EINVAL);
+    in[3]=1;
+    simulated_ns=0;
+    assert(!event_request(f,92,in,16,reply,8) && reply[0]==9 && simulated_ns==500000000);
+    poll_action=2;
+    assert(event_request(f,92,in,16,reply,8)==-EINTR);
+    poll_action=3;
+    poll_sync=(*slot)->sync;
+    assert(event_request(f,92,in,16,reply,8)==-ENOENT);
+    poll_sync->binding.live=1;
+    poll_sync=NULL;
+    poll_action=1;
+    assert(!event_request(f,92,in,16,reply,8) && !reply[0]);
+    assert(data->read_pending==2 && data->read_complete==1);
+    poll_action=0;
+    poll_owner=NULL;
+    poll_counter=NULL;
+    memset(data,0,sizeof(*data));
 }
 static void client_live_submission(void)
 {
@@ -1027,6 +1096,7 @@ static void client_live_submission(void)
     assert(!gma_sgx_buffer_describe(b->buffers,f,ccb.sync.handle,&linear,&bytes));
     memset(linear,0,bytes);
     counter=linear;
+    client_blits(f,other,&ccb,counter);
     assert(!gma_sgx_buffer_describe(b->buffers,f,target.kernel_mem,&linear,&bytes));
     dst=linear; dst[0]=0x1000;
     k->device=f->session.device; k->context=ctx.context; k->data[1]=render.address;

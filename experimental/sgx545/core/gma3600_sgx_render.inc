@@ -61,22 +61,14 @@ static int render_status(struct gma_sgx_file *f, u32 token, u32 address)
 	return -ENOENT;
 }
 
-static int render_pending(struct gma_sgx_file *f, struct gma_sgx_render_plan *plan,
-			  u32 token, struct gma_sgx_pending **result)
+static int render_lookup_sync(struct gma_sgx_file *f, u32 token,
+			      struct sgx545_sync_data32 **mapped, u32 *address)
 {
 	struct gma_sgx_device_allocation *a;
-	struct gma_sgx_pending *p;
 	void *linear;
-	u32 bytes, i;
+	u32 bytes;
 	int ret;
 
-	for (i = 0; i < plan->count; i++)
-		if (plan->pending[i].token == token) {
-			*result = &plan->pending[i];
-			return 0;
-		}
-	if (plan->count >= ARRAY_SIZE(plan->pending))
-		return -E2BIG;
 	for (a = f->device_allocations; a; a = a->next)
 		if (a->sync && a->sync->token == token)
 			break;
@@ -87,10 +79,98 @@ static int render_pending(struct gma_sgx_file *f, struct gma_sgx_render_plan *pl
 		return ret;
 	if (!linear || bytes != sizeof(struct sgx545_sync_data32))
 		return -EIO;
+	*mapped = linear;
+	if (address)
+		*address = a->sync->binding.address;
+	return 0;
+}
+
+/* Signed modular distance handles the transition from UINT_MAX to zero.
+ * A single serialized engine cannot have 2^31 operations in flight. */
+static bool sync_reached(u32 complete, u32 pending)
+{
+	return complete - pending < 0x80000000U;
+}
+
+/* Called with only the bridge lock. Snapshot the targets once, then look up
+ * the buffer again after every sleep. Free, disconnect and detach may have
+ * run in the meantime. Client counters never authorize kernel retirement. */
+static int bridge_query_blits(struct gma_sgx_file *f, const struct sgx545_bridge_request *r,
+			      const struct sgx545_bridge_ops *ops)
+{
+	struct gma_sgx_bridge *b = f->bridge;
+	struct sgx545_sync_data32 *sync;
+	u32 in[4], out[2] = {0}, reads = 0, writes = 0;
+	u64 started;
+	bool first = true;
+	int ret;
+
+	if (r->in_size != sizeof(in) || (r->out_size != 4 && r->out_size != sizeof(out)))
+		return -EINVAL;
+	ret = ops->copy_in(f, in, r->param_in, sizeof(in));
+	if (ret)
+		return ret;
+	if (in[3] > 1)
+		return -EINVAL;
+	started = ktime_get_ns();
+	for (;;) {
+		if (!b->online || !f->live_client || !render_available(f))
+			return -EACCES;
+		if (!r->services || r->services != f->session.services ||
+		    !in[1] || in[1] != f->session.device || !f->session.context)
+			return -ENOENT;
+		ret = render_lookup_sync(f, in[2], &sync, NULL);
+		if (ret)
+			return ret;
+		if (first) {
+			reads = READ_ONCE(sync->read_pending);
+			writes = READ_ONCE(sync->write_pending);
+			first = false;
+		}
+		if (sync_reached(READ_ONCE(sync->read_complete), reads) &&
+		    sync_reached(READ_ONCE(sync->write_complete), writes)) {
+			dma_rmb();
+			break;
+		}
+		if (!in[3]) {
+			out[0] = SGX545_CMD_NOT_PROCESSED;
+			break;
+		}
+		if (ktime_get_ns() - started >= 500000000ULL) {
+			out[0] = SGX545_EVENT_TIMEOUT;
+			break;
+		}
+		mutex_unlock(&b->lock);
+		ret = msleep_interruptible(1);
+		mutex_lock(&b->lock);
+		if (ret)
+			return -EINTR;
+	}
+	return ops->copy_out(f, r->param_out, out, r->out_size);
+}
+
+static int render_pending(struct gma_sgx_file *f, struct gma_sgx_render_plan *plan,
+			  u32 token, struct gma_sgx_pending **result)
+{
+	struct gma_sgx_pending *p;
+	struct sgx545_sync_data32 *mapped;
+	u32 address, i;
+	int ret;
+
+	for (i = 0; i < plan->count; i++)
+		if (plan->pending[i].token == token) {
+			*result = &plan->pending[i];
+			return 0;
+		}
+	if (plan->count >= ARRAY_SIZE(plan->pending))
+		return -E2BIG;
+	ret = render_lookup_sync(f, token, &mapped, &address);
+	if (ret)
+		return ret;
 	p = &plan->pending[plan->count++];
-	p->mapped = linear;
+	p->mapped = mapped;
 	p->token = token;
-	p->address = a->sync->binding.address;
+	p->address = address;
 	p->read_after = p->read_before = READ_ONCE(p->mapped->read_pending);
 	p->write_after = p->write_before = READ_ONCE(p->mapped->write_pending);
 	*result = p;

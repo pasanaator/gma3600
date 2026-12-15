@@ -14,6 +14,8 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
+#include <linux/delay.h>
+#include <linux/ktime.h>
 #include "services_headers.h"
 #include "mutex.h"
 #include "lock.h"
@@ -2018,6 +2020,8 @@ static long bridge_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = -ENODEV;
 	} else if (bridge_services_blocked(f, request.bridge_id & 255)) {
 		ret = -EBUSY;
+	} else if (request.bridge_id == SGX545_COMMAND(SGX545_CMD_QUERY_BLITS)) {
+		ret = bridge_query_blits(f, &request, &bridge_ops);
 	} else if (request.bridge_id == SGX545_COMMAND(SGX545_CMD_MISC_INFO) ||
 		   request.bridge_id == SGX545_COMMAND(SGX545_CMD_EVENT_OPEN) ||
 		   request.bridge_id == SGX545_COMMAND(SGX545_CMD_EVENT_WAIT) ||

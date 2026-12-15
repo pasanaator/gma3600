@@ -280,6 +280,12 @@ Intel timeout code, and closing a subscription invalidates its token.
 An event can coalesce multiple jobs and cannot prove that a particular
 buffer is ready or that a frame reached the screen.
 
+Command 92 checks the selected allocation's Intel sync record. It snapshots
+both pending counts, handles counter wrap, and returns the Intel pending
+code immediately or waits up to 500 ms. Each poll revalidates the file,
+context and live sync allocation after dropping the bridge lock. These
+client-visible counters never authorize kernel teardown.
+
 A desktop acceptance test needs a GLX context that reports the SGX545 OpenGL
 renderer in `glxinfo -B`, plus a game drawing on that renderer using the desktop
 OpenGL version it requires. The historical Intel i386 userspace exposes GLES2.
