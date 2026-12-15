@@ -180,8 +180,13 @@ that inherited this session's environment.
 
 ## What is in this build
 
-The repository supplies the VGA/KMS parent, PRIME export and interrupt
-routing. The open render driver and microkernel come from
+The repository supplies the VGA/KMS parent, two-way PRIME buffer sharing
+and interrupt routing. The `1.0.4-sgx-open2` parent can also display an
+already-shared linear buffer from its SGX child. Only active and pending
+planes reserve display GTT space for imported buffers. The exporter keeps
+ownership of the pages and their CPU mappings.
+
+The open render driver and microkernel come from
 [powervr_sgx at ec4f94e](https://github.com/The1TrueJoe/powervr_sgx/tree/ec4f94e7770d099fea65b79c906449dc98f112b5)
 with [local Linux 6.12 patches](../experimental/sgx545/open/patches).
 The build assembles and checks the 1.0.13 image using Mesa 26.2.5 sources.

@@ -139,7 +139,7 @@ static void gma3600_plane_atomic_update(struct drm_plane *plane,
 		/* A filled modetest surface should contain actual pixel data.
 		 * This is read-only and deliberately logged only on modesets.
 		 */
-		if (center + sizeof(u32) <= obj->base.size &&
+		if (obj->pages && center + sizeof(u32) <= obj->base.size &&
 		    offset_in_page(center) <= PAGE_SIZE - sizeof(u32)) {
 			void *page = kmap_local_page(obj->pages[center >> PAGE_SHIFT]);
 			u32 pixel = get_unaligned_le32(page + offset_in_page(center));
@@ -169,6 +169,10 @@ static void gma3600_plane_atomic_disable(struct drm_plane *plane,
 }
 
 static const struct drm_plane_helper_funcs gma3600_primary_plane_helper = {
+#ifdef GMA3600_SGX_OPEN_HOST
+	.prepare_fb     = gma3600_prepare_fb,
+	.cleanup_fb     = gma3600_cleanup_fb,
+#endif
 	.atomic_check   = gma3600_plane_atomic_check,
 	.atomic_update  = gma3600_plane_atomic_update,
 	.atomic_disable = gma3600_plane_atomic_disable,
@@ -265,6 +269,10 @@ static void gma3600_cursor_atomic_disable(struct drm_plane *plane,
 }
 
 static const struct drm_plane_helper_funcs gma3600_cursor_plane_helper = {
+#ifdef GMA3600_SGX_OPEN_HOST
+	.prepare_fb     = gma3600_prepare_fb,
+	.cleanup_fb     = gma3600_cleanup_fb,
+#endif
 	.atomic_check   = gma3600_cursor_atomic_check,
 	.atomic_update  = gma3600_cursor_atomic_update,
 	.atomic_disable = gma3600_cursor_atomic_disable,

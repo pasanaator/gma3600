@@ -395,6 +395,14 @@ void gma3600_gtt_write_pte(struct gma3600_device *gdev,
 			   u32 entry, phys_addr_t addr);
 void gma3600_gtt_clear_pte(struct gma3600_device *gdev, u32 entry);
 
+#ifdef GMA3600_SGX_OPEN_HOST
+struct drm_gem_object *
+gma3600_prime_import_sg_table(struct drm_device *dev, struct dma_buf_attachment *attach,
+			      struct sg_table *sgt);
+int gma3600_prepare_fb(struct drm_plane *plane, struct drm_plane_state *state);
+void gma3600_cleanup_fb(struct drm_plane *plane, struct drm_plane_state *state);
+#endif
+
 /* gma3600_gem.c */
 int  gma3600_gem_init(struct gma3600_device *gdev);
 struct gma3600_gem_object *

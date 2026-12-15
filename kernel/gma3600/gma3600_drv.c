@@ -66,6 +66,9 @@ static const struct drm_driver gma3600_drm_driver = {
 #ifdef DRM_FBDEV_TTM_DRIVER_OPS
 	DRM_FBDEV_TTM_DRIVER_OPS,
 #endif
+#ifdef GMA3600_SGX_OPEN_HOST
+	.gem_prime_import_sg_table = gma3600_prime_import_sg_table,
+#endif
 	.dumb_create           = gma3600_gem_dumb_create,
 	.dumb_map_offset       = drm_gem_dumb_map_offset,
 };
@@ -252,7 +255,7 @@ MODULE_AUTHOR("Henri Proos");
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_LICENSE("GPL");
 #ifdef GMA3600_SGX_OPEN_HOST
-MODULE_VERSION("1.0.4-sgx-open1");
+MODULE_VERSION("1.0.4-sgx-open2");
 #elif defined(GMA3600_SGX_HOST)
 MODULE_VERSION("1.0.4-sgx-host3");
 #else

@@ -29,3 +29,18 @@ class DisplayPrimeTest(unittest.TestCase):
                             "-Wextra", "-Werror", "-fsanitize=address,undefined",
                             "-I", output, root / "tests/gem_prime_test.c", "-o", binary], check=True)
             subprocess.run([binary], check=True)
+
+    def test_import_scanout_and_flip_lifetime(self):
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "kernel/gma3600/gma3600_prime.c").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            # Compile every callback together, substituting only Linux and DRM headers.
+            (output / "prime_import.inc").write_text(
+                "\n".join(line for line in source.splitlines() if not line.startswith("#include")))
+            binary = output / "import"
+            subprocess.run([os.environ.get("HOSTCC", "cc"), "-std=gnu11", "-Wall",
+                            "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-I", output, root / "tests/sgx545_prime_import_test.c",
+                            "-o", binary], check=True)
+            subprocess.run([binary], check=True)
