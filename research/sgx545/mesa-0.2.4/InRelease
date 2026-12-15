@@ -1,0 +1,39 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: powervr_sgx
+Label: powervr_sgx
+Suite: trixie
+Codename: trixie
+Date: Tue, 15 Dec 2026 08:15:45 UTC
+Architectures: amd64 i386
+Components: main
+Description: The open PowerVR SGX545 stack for Debian 13
+MD5Sum:
+ c46a3fe990e03a6d0d402a422735a271 3031 main/binary-amd64/Packages
+ 3dfe6b6c0b9c0bcf2a81cd022fdc9978 1334 main/binary-amd64/Packages.gz
+ b999f2b97bca00064a0ba4390aa28a01 148 main/binary-amd64/Release
+ 4ac82baef26e97e1494b39db57875e14 3023 main/binary-i386/Packages
+ 5f5a5eac6e8e4548a8256f9c3b27dc52 1335 main/binary-i386/Packages.gz
+ 89d9368b6f8b80daa81b267499d5f90d 147 main/binary-i386/Release
+SHA1:
+ 891c454f9e3fe5603cea34ef04fcf812d6c4c230 3031 main/binary-amd64/Packages
+ 46fa7b582525be73850af51ae5549620c913fa32 1334 main/binary-amd64/Packages.gz
+ 6920c000c7f3ed3c0305a67db03f0f381e8cc08d 148 main/binary-amd64/Release
+ c0e45eecd3e8b3ea7b4199443a4655b96b05d9c4 3023 main/binary-i386/Packages
+ 030b95bcbec4772a00b206d3260e09042de82eec 1335 main/binary-i386/Packages.gz
+ 8736a35aafc016f3c8415f5e192d4338005ee8d5 147 main/binary-i386/Release
+SHA256:
+ fb8730b62cd6d6bfb10f9350beb34b8550b3de17352cd874ef156fc7423530c1 3031 main/binary-amd64/Packages
+ b74319d93e52ee1c17959c1de0bb013e54cb4fbd22d41df506ae44cfd9301d2a 1334 main/binary-amd64/Packages.gz
+ a35327bea461af8ebfcac8249d15c2a4782289b688c66ad931a181585cb101bd 148 main/binary-amd64/Release
+ 44546bf0373036d30c36f4efb26dbee6988a4fa23801b02913b9094a83cd30ee 3023 main/binary-i386/Packages
+ db535ee77a1c89dc89c0530b9e10889e6837a672e48cd8d23ab2da58d6162854 1335 main/binary-i386/Packages.gz
+ 7a526f4624ae4b594208bbb8a0b84b6623f5fd576e414350f6a7a9d8d07b30fd 147 main/binary-i386/Release
+-----BEGIN PGP SIGNATURE-----
+
+iHQEARYKAB0WIQRcJtxkyuxjkQQk4iDg3St615TBZwUCayD3MQAKCRDg3St615TB
+Z5SwAPUci3vy4EP0Pg8WXIM4X79tOCQV/Ah4xm55prxVRsdhAP9o+3alzmreNTft
+gpOg/hxAwCPZjulUBgW7KOwT2h1uBg==
+=owh2
+-----END PGP SIGNATURE-----
