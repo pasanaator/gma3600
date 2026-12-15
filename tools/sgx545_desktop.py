@@ -10,13 +10,20 @@ import subprocess
 import sys
 import time
 
-from sgx545_desktop_verify import mesa_environment, validate_glx, verify
+from sgx545_desktop_verify import find_game, mesa_environment, validate_glx, verify, verify_gles
 from sgx545_open_build import KERNEL, build as modules
 from sgx545_open_firmware import build as firmware
 from sgx545_mesa import stage as mesa
 
 TOOLS = Path(__file__).resolve().parent
 CACHE = Path.home() / ".cache/gma3600"
+
+
+def build_gles(out):
+    subprocess.run(["cc", "-m64", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-DEGL_NO_PLATFORM_SPECIFIC_TYPES", TOOLS / "sgx545_gles.c",
+                    TOOLS / "sgx545_desktop_gles.c", "-l:libEGL.so.1", "-l:libGLESv2.so.2",
+                    "-o", out / "desktop-gles"], check=True)
 
 
 def build(args):
@@ -33,9 +40,14 @@ def build(args):
             raise ValueError("Missing " + cmd)
     subprocess.run([sys.executable, "-c", "import mako"], check=True)
     modules(source, args.kdir.resolve(), out, args.jobs, args.offline)
+    build_gles(out)
     firmware(source, out / "firmware", args.mesa_archive)
     mesa(out / "mesa", args.cache.resolve(), args.offline, True)
     print("Private desktop build prepared in", out)
+    try:
+        check_xorg()
+    except (ValueError, OSError) as exc:
+        print(f"Before rebooting, check the Xorg configuration ({exc})", file=sys.stderr)
 
 
 def session_environment(root):
@@ -46,6 +58,39 @@ def session_environment(root):
     env.update(XDG_SESSION_TYPE="x11", SGX545_BUILD=str(root))
     env.pop("LC_ALL", None)
     return env
+
+
+def check_xorg(directory=Path("/etc/X11"), card=None):
+    """Recognize the repository's existing modesetting profiles in local config."""
+    paths = [directory / "xorg.conf", *sorted((directory / "xorg.conf.d").glob("*.conf"))]
+    for path in paths:
+        if not path.is_file():
+            continue
+        config = re.sub(r"(?m)#.*$", "", path.read_text(errors="replace"))
+        for section in re.findall(r'(?ims)^\s*Section\s+"Device"(.*?)^\s*EndSection', config):
+            if not re.search(r'(?im)^\s*Driver\s+"modesetting"', section):
+                continue
+            if not re.search(r'(?im)^\s*(?:BusID\s+"PCI:0:2:0"|Identifier\s+"[^"]*GMA[ _-]*3600)', section):
+                continue
+            options = {k.lower(): v for k, v in
+                       re.findall(r'(?im)^\s*Option\s+"([^"]+)"\s+"([^"]*)"', section)}
+            if (options.get("accelmethod", "glamor").lower() != "glamor" or
+                    options.get("shadowfb", "").lower() in ("true", "yes", "on", "1") or
+                    options.get("dri", "3") == "2"):
+                raise ValueError(f"{path} conflicts with glamor/DRI3. See docs/SGX545-DESKTOP.md")
+            if card and "kmsdev" in options and options["kmsdev"] != str(card):
+                raise ValueError(f"{path} selects {options['kmsdev']}, expected {card}")
+
+
+def display_card(render):
+    # The render node belongs to the auxiliary child, the KMS card to its
+    # PCI parent. Minor numbers can shift after the firmware console exits.
+    pci = render.resolve(strict=True).parents[2]
+    cards = [path.name for path in (pci / "drm").glob("card*")
+             if re.fullmatch(r"card[0-9]+", path.name)]
+    if pci.name != "0000:00:02.0" or len(cards) != 1:
+        raise ValueError("Cannot identify the GMA3600 KMS card for this render node")
+    return Path("/dev/dri") / cards[0]
 
 
 def start(root):
@@ -61,6 +106,7 @@ def start(root):
     devices = list(Path("/sys/bus/auxiliary/devices").glob("gma3600.sgx_open.*/drm/renderD*"))
     if len(devices) != 1 or not os.access(Path("/dev/dri") / devices[0].name, os.R_OK | os.W_OK):
         raise ValueError("No accessible SGX render node. Check the module log and render group")
+    check_xorg(card=display_card(devices[0]))
     env = session_environment(root)
     server = "/usr/lib/xorg/Xorg"
     if not os.access(server, os.X_OK) or os.stat(server).st_mode & 0o6000:
@@ -95,7 +141,7 @@ def main():
     sub.add_parser("start").add_argument("output", type=Path)
     sub.add_parser("session", help="internal startx client").add_argument("output", type=Path)
     v = sub.add_parser("verify")
-    v.add_argument("pid", type=int, help="Minecraft Java PID")
+    v.add_argument("pid", nargs="?", type=int, help="optional Minecraft Java PID")
     v.add_argument("--output", type=Path, default=os.environ.get("SGX545_BUILD"))
     args = parser.parse_args()
     try:
@@ -110,9 +156,13 @@ def main():
             session(root)
         else:
             report = root / ("game-" + str(time.time_ns()))
-            data = verify(root / "mesa", args.pid, report, 10)
+            pid = find_game() if args.pid is None else args.pid
+            print("Sampling Java PID", pid, "for 10 seconds. Return to the game now.", flush=True)
+            data = verify(root / "mesa", pid, report, 10)
             print(data["renderer"], data["completed_renders"], "completed render jobs in 10 s")
-            print("Full GLX and game activity report:", report)
+            print("Full GLX and game activity report:", report, flush=True)
+            frames = verify_gles(root, report)
+            print("GLES2 verified", len(frames), "textured draws with readback and SGX completions")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"SGX545 desktop stopped ({error})\n")
 

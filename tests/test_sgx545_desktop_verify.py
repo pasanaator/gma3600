@@ -126,3 +126,48 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("pid", data)
         with self.assertRaises(FileExistsError):
             desktop.verify(self.root, 123, out, 10, proc=self.proc)
+
+    def test_native_gles_each_draw_requires_a_completion(self):
+        # Exercise the actual blocking pipe protocol with a stand-in child.
+        code = ("import os\nfor c in [b'R', b'0', b'1']:\n"
+                "    os.write(1, c)\n    assert os.read(0, 1) == c\n")
+        for jobs in (3, 4):
+            samples = [{12: (10, 2)}, {12: (20, 3)}, {12: (30, jobs)}]
+            with subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as child, \
+                    patch.object(desktop, "render_clients", side_effect=samples) as clients:
+                try:
+                    if jobs == 3:
+                        with self.assertRaisesRegex(ValueError, "No completed"):
+                            desktop.measure_gles(child, self.gallium)
+                    else:
+                        frames = desktop.measure_gles(child, self.gallium)
+                        self.assertEqual([frame["completed_renders"] for frame in frames], [1, 1])
+                    clients.assert_called_with(Path("/proc") / str(child.pid), self.gallium)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+    def test_native_gles_no_report_on_early_exit(self):
+        binary = self.root / "desktop-gles"
+        binary.symlink_to("/bin/false")
+        report = self.root / "gles-report"
+        report.mkdir()
+        with patch.object(desktop, "mesa_environment", return_value={"LD_LIBRARY_PATH": str(self.lib)}), \
+                self.assertRaisesRegex(ValueError, "GLES2 renderer"):
+            desktop.verify_gles(self.root, report)
+        self.assertFalse((report / "gles2.json").exists())
+
+    def test_auto_selection_needs_exactly_one_native_lwjgl_jvm(self):
+        with self.assertRaisesRegex(ValueError, "Found 0"):
+            desktop.find_game(self.proc)
+        maps = self.process / "maps"
+        maps.write_text(self.mapping + "1-2 r-xp 0 00:01 123 /example/liblwjgl64.so\n")
+        self.assertEqual(desktop.find_game(self.proc), 123)
+        other = self.proc / "456"
+        other.mkdir()
+        (other / "exe").symlink_to("/example/bin/java")
+        (other / "stat").write_text((self.process / "stat").read_text())
+        (other / "maps").write_text("1-2 r-xp 0 00:01 123 /example/liblwjgl.so (deleted)\n")
+        with self.assertRaisesRegex(ValueError, "Found 2"):
+            desktop.find_game(self.proc)

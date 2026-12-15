@@ -31,6 +31,7 @@ sudo apt install --no-install-recommends \
   xinit xauth xserver-xorg-core xserver-xorg-input-libinput \
   xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings thunar \
   xfce4-terminal dbus-x11 mesa-utils libgl1 libglx0 libegl1 libgles2 \
+  libegl-dev libgles-dev libgl-dev \
   libllvm19 libelf1t64 libdrm2 libglvnd0 libx11-6 libx11-xcb1 libxcb1 \
   libxcb-dri3-0 libxcb-present0 libxcb-sync1 libxcb-xfixes0 libxcb-randr0 \
   libxshmfence1 libxxf86vm1 libwayland-client0 libwayland-server0 \
@@ -43,7 +44,18 @@ groups with `sudo usermod -aG render,video "$USER"` before rebooting.
 This group change is persistent. Use the normal Xorg modesetting driver
 with glamor and DRI3. Check for local Xorg settings forcing fbdev, shadow
 buffers, disabled acceleration or disabled DRI3 from previous software tests.
-The launcher leaves these files alone.
+The launcher leaves these files alone. In particular, the repository's
+older ShadowFB profile disables glamor. If you installed that profile as
+`/etc/X11/xorg.conf.d/20-gma3600.conf`, temporarily set it aside before
+the test. Only use this command for the identified conflicting file.
+
+```sh
+sudo mv -n /etc/X11/xorg.conf.d/20-gma3600.conf /etc/X11/xorg.conf.d/20-gma3600.conf.sgx-backup
+```
+
+The build warns about conflicting GMA3600 profiles. At launch the tool also
+checks an explicit `kmsdev` against the real PCI display card, which might
+have a different number after the driver loads.
 
 Have a **native Linux launcher** and a licensed vanilla **Minecraft Java
 Edition 1.7.10** instance ready, using 64-bit Java 8 and 64-bit LWJGL natives.
@@ -115,14 +127,17 @@ VSync off. Enter a world, press **F3** and check whether terrain, textures
 and the HUD update as you move. A title screen alone is insufficient.
 
 While the world is open, go to the repository in a second Xfce terminal.
-Find the game's Java PID using elapsed time and enter its number when prompted.
-Return focus to the game and move around for at least ten seconds.
+Run the verifier and return focus to Minecraft. Move around for at least
+ten seconds.
 
 ```sh
-ps -C java -o pid,comm,etime
-read -r -p "Minecraft Java PID? " game_pid
-/usr/bin/python3 -B tools/sgx545_desktop.py verify "$game_pid" --output "$HOME/sgx545-desktop"
+/usr/bin/python3 -B tools/sgx545_desktop.py verify --output "$HOME/sgx545-desktop"
 ```
+
+The verifier automatically selects a single Java process with the native
+LWJGL library. If it cannot identify one unambiguously, use
+`ps -C java -o pid,comm,etime` and add the game's PID immediately after
+`verify` in the same command.
 
 The verifier checks direct GLX, the exact Gallium library mapped by Java,
 and increases in render time and completed 3D jobs on the same Java DRM
@@ -130,8 +145,15 @@ client. It ignores the compositor's work. Completed jobs are **not FPS**.
 F3 and the visible world are the checks for presentation and usability.
 The report leaves `visible_minecraft_confirmed` false for human confirmation.
 
+After sampling Minecraft, the same command runs two small textured GLES2
+draws offscreen through X11 EGL. It checks the renderer, rotated colors,
+black border and completed SGX jobs for each draw. These jobs belong to a
+separate process and cannot contribute to the Minecraft result. The Java
+report survives a subsequent GLES2 failure.
+
 Share the observed FPS and what appeared on screen, plus the latest
-`~/sgx545-desktop/game-*/report.json` and `glxinfo.txt`. Avoid sharing Java
+`~/sgx545-desktop/game-*/report.json` and `glxinfo.txt`, plus `gles2.json` or the
+short `gles2.log` on error. Avoid sharing Java
 command lines, launcher logs or account tokens. On failure include the first
 error, the available GLX output and relevant lines from these commands.
 
@@ -142,7 +164,14 @@ grep -Ei 'glamor|dri3|aiglx|\(EE\)' "$HOME/.local/share/xorg/Xorg.0.log"
 
 ## Recovery
 
-Exit the game, log out of Xfce and reboot normally. If the screen freezes,
+Exit the game and log out of Xfce. If you set aside the ShadowFB profile,
+restore it before returning to the normal desktop.
+
+```sh
+sudo mv -n /etc/X11/xorg.conf.d/20-gma3600.conf.sgx-backup /etc/X11/xorg.conf.d/20-gma3600.conf
+```
+
+Reboot normally. If the screen freezes,
 use SSH to collect the log and run `sudo systemctl reboot`. If the system
 is unresponsive, use the board's reset as a last resort. Boot the previous
 working entry without the temporary options. Never unload, unbind or reload

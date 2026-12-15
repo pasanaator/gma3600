@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import time
 
@@ -83,6 +84,29 @@ def identity(process):
     return fields[19]
 
 
+def find_game(proc=Path("/proc")):
+    """Identify a single native LWJGL 2 JVM without reading arguments or environment."""
+    games = []
+    for process in proc.iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            if process.stat().st_uid != os.getuid():
+                continue
+            start = identity(process)
+            with (process / "maps").open(errors="surrogateescape") as maps:
+                if not any(re.match(r"^\S+ r-x[ps] .*/liblwjgl(?:64)?\.so(?: \(deleted\))?$",
+                                    line) for line in maps):
+                    continue
+            if identity(process) == start:
+                games.append(int(process.name))
+        except (OSError, ValueError):
+            continue
+    if len(games) != 1:
+        raise ValueError(f"Found {len(games)} LWJGL JVMs. Specify the game's Java PID after verify")
+    return games[0]
+
+
 def check_mapping(process, gallium):
     expected = gallium.resolve(strict=True)
     file = expected.stat()
@@ -95,35 +119,40 @@ def check_mapping(process, gallium):
             path = parts[5]
             name = Path(path.removesuffix(" (deleted)")).name
             if name in ("swrast_dri.so", "kms_swrast_dri.so", "libvulkan_lvp.so"):
-                raise ValueError("Software graphics driver mapped by Java")
+                raise ValueError("Software graphics driver mapped by graphics process")
             if not name.startswith("libgallium"):
                 continue
             major, minor = parts[3].split(":")
             if (path != str(expected) or int(parts[4]) != file.st_ino or
                     os.makedev(int(major, 16), int(minor, 16)) != file.st_dev):
-                raise ValueError("Unexpected Gallium library mapped by Java")
+                raise ValueError("Unexpected Gallium library mapped by graphics process")
             found = True
     if not found:
-        raise ValueError("Java has no executable mapping of private Gallium")
+        raise ValueError("Process has no executable mapping of private Gallium")
 
 
-def snapshot(process, gallium, start):
-    if identity(process) != start:
-        raise ValueError("Java PID changed")
+def render_clients(process, gallium):
     check_mapping(process, gallium)
     clients = {}
     for fd in (process / "fdinfo").iterdir():
         try:
             row = client_counters(fd.read_text(errors="replace"))
         except FileNotFoundError:
-            continue  # JVM closed this descriptor while enumerating.
+            continue  # Process closed this descriptor while enumerating.
         if row:
             # dup() descriptors refer to a single DRM client.
             clients[row[0]] = row[1:]
+    if not clients:
+        raise ValueError("Process has no open powervr_sgx DRM client")
+    return clients
+
+
+def snapshot(process, gallium, start):
+    if identity(process) != start:
+        raise ValueError("Java PID changed")
+    clients = render_clients(process, gallium)
     if identity(process) != start:
         raise ValueError("Java PID changed during sampling")
-    if not clients:
-        raise ValueError("Java has no open powervr_sgx DRM client")
     return clients
 
 
@@ -146,11 +175,46 @@ def activity(before, after, require_completions=True):
             completed += new_jobs - old_jobs
         count += 1
     if not busy:
-        raise ValueError("No render engine time increase on a persistent Java DRM client")
+        raise ValueError("No render engine time increase on a persistent DRM client")
     if require_completions and not completed:
-        raise ValueError("No completed 3D jobs on a busy Java DRM client")
+        raise ValueError("No completed 3D jobs on a busy DRM client")
     return {"active_clients": count, "render_engine_ns": busy,
             "completed_renders": completed, "verified_3d_activity": completed > 0}
+
+
+def measure_gles(child, gallium):
+    # The parent owns this unreaped child. Its PID cannot be reused.
+    frames = []
+    previous = None
+    for stage in (b"R", b"0", b"1"):
+        if not select.select([child.stdout], [], [], 60)[0] or child.stdout.read(1) != stage:
+            raise ValueError("GLES2 renderer or pixel check failed. See gles2.log")
+        clients = render_clients(Path("/proc") / str(child.pid), gallium)
+        if previous is not None:
+            frames.append(activity(previous, clients))
+        previous = clients
+        child.stdin.write(stage)
+        child.stdin.flush()
+    if child.wait(timeout=15):
+        raise ValueError("GLES2 context cleanup failed")
+    return frames
+
+
+def verify_gles(build, report):
+    env = mesa_environment(build / "mesa")
+    env["EGL_PLATFORM"] = "x11"
+    gallium = Path(env["LD_LIBRARY_PATH"]) / "libgallium-26.2.5.so"
+    with (report / "gles2.log").open("xb") as log, subprocess.Popen(
+            [build / "desktop-gles"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=log, env=env) as child:
+        try:
+            frames = measure_gles(child, gallium)
+        finally:
+            if child.poll() is None:
+                child.kill()
+    data = {"renderer": "PowerVR SGX545", "pixel_checks_passed": True, "frames": frames}
+    (report / "gles2.json").write_text(json.dumps(data, indent=2) + "\n")
+    return frames
 
 
 def verify(mesa, pid, output, seconds, require_completions=True, proc=Path("/proc")):

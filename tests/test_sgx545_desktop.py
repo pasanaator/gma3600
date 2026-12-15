@@ -136,3 +136,33 @@ class LoaderTests(unittest.TestCase):
             desktop.start(self.root)
         with patch.dict(os.environ, {"DISPLAY": ":1"}), self.assertRaises(ValueError):
             desktop.start(self.root)
+
+    def test_detect_legacy_xorg_profile_regardless_of_filename(self):
+        profiles = Path(__file__).resolve().parents[1] / "xorg"
+        local = self.root / "xorg.conf.d"
+        local.mkdir()
+        path = local / "20-gma3600.conf"
+        path.write_text((profiles / "20-gma3600-shadowfb.conf").read_text())
+        with self.assertRaisesRegex(ValueError, "20-gma3600.conf.*glamor"):
+            desktop.check_xorg(self.root)
+        path.write_text((profiles / "20-gma3600.conf").read_text() +
+                        '\n# Option "AccelMethod" "none"\n')
+        desktop.check_xorg(self.root, Path("/dev/dri/card0"))
+        with self.assertRaisesRegex(ValueError, "expected /dev/dri/card1"):
+            desktop.check_xorg(self.root, Path("/dev/dri/card1"))
+        path.write_text(path.read_text().replace("PCI:0:2:0", "PCI:1:0:0")
+                        .replace("Intel GMA 3600", "Other GPU"))
+        desktop.check_xorg(self.root, Path("/dev/dri/card1"))
+
+    def test_match_display_to_auxiliary_render_node(self):
+        child = self.child / "drm/renderD128"
+        child.mkdir(parents=True)
+        link = self.root / self.child.name
+        link.symlink_to(self.child)
+        (self.pci / "drm/card1").mkdir(parents=True)
+        (self.pci / "drm/card1-VGA-1").mkdir()
+        render = link / "drm/renderD128"
+        self.assertEqual(desktop.display_card(render), Path("/dev/dri/card1"))
+        (self.pci / "drm/card2").mkdir()
+        with self.assertRaisesRegex(ValueError, "KMS card"):
+            desktop.display_card(render)
