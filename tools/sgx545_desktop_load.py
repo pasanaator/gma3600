@@ -14,6 +14,8 @@ FW = Path("powervr_sgx/sgx545_ukernel.bin")
 FW_HASH = "7d3204ac0d1dc05d915129509ee6480569b9ae685cc8c2c3105990e50a22b59d"
 PCI = Path("bus/pci/devices/0000:00:02.0")
 SEARCH = Path("module/firmware_class/parameters/path")
+PREREQUISITES = ("drm_kms_helper", "drm_ttm_helper", "i2c-algo-bit", "drm_gpuvm",
+                 "gpu-sched", "drm_exec", "drm_shmem_helper")
 
 
 def read(path):
@@ -54,8 +56,7 @@ def stage_files(build, target):
 
 def load(root, target, run):
     pci = root / PCI
-    run(["modprobe", "-a", "drm_kms_helper", "drm_ttm_helper", "i2c-algo-bit", "drm_gpuvm",
-         "gpu-sched", "drm_exec", "drm_shmem_helper"])
+    run(["modprobe", "-a", *PREREQUISITES])
     run(["insmod", target / "gma3600.ko", "refclk=27000", "sgx_open=1"])
     if (pci / "driver").resolve(strict=True).name != "gma3600":
         raise ValueError("GMA3600 did not take ownership")

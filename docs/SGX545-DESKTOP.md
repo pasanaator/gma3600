@@ -20,14 +20,20 @@ Use a trusted local checkout and a private build directory. The modules run
 with kernel privileges. A crash or hang may require a power cycle. Don't use
 this setup for untrusted clients, suspend or hibernation.
 
+These commands assume Debian's default systemd setup. The console login
+needs a local logind session so Xorg can open the display and input devices
+as your desktop user. The minimal package list includes `libpam-systemd`
+explicitly because APT recommendations are disabled.
+
 Install any missing dependencies. Keep the matching kernel image and headers.
 If your mirror has rotated the exact header version, use your existing matching
 headers or the corresponding signed Debian archive packages.
 
 ```sh
+sudo apt update
 sudo apt install --no-install-recommends \
   linux-headers-6.12.117+deb13-amd64 build-essential patch git binutils \
-  ca-certificates xz-utils python3 python3-mako sqv kmod udev \
+  ca-certificates xz-utils python3 python3-mako sqv kmod udev libpam-systemd \
   xinit xauth xserver-xorg-core xserver-xorg-input-libinput \
   xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings thunar \
   xfce4-terminal dbus-x11 mesa-utils libgl1 libglx0 libegl1 libgles2 \
@@ -92,8 +98,9 @@ The kernel must permit an explicit load of the new gma3600 module. A prior
 explicit modules-load or initramfs configuration can still claim the GPU.
 If the loader reports an existing driver, leave it bound and reboot normally.
 
-Log in **on the board's text console** as your usual user. Return to the
-repository. Optionally monitor `sudo dmesg -wH` over SSH first. Run the
+Log in **on the board's text console** as your usual user. Use a fresh
+login on the active VT. SSH and `su` do not transfer the seat to Xorg.
+Return to the repository. Optionally monitor `sudo dmesg -wH` over SSH first. Run the
 following together, using sudo only for the module loader.
 
 ```sh
