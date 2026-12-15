@@ -141,8 +141,11 @@ def firmware_info_report(snapshot, stderr, live):
         options = re.findall(r"^INIT2 reserved=[0-9a-f]+ device=[0-9a-f]+ build_options=([0-9a-f]+)$", stderr, re.M)
         packet = out["command"]
         packet_ok = len(misc)==1 and packet[0]==0x173 and not packet[1]&~3 and packet[3]==int(misc[0],16) and not any(packet[i] for i in (2,4,5,6,7))
-        identity_ok = (raw[1]==out["core_revision"] and raw[2]==out["core_id"] and raw[6]==raw[1]!=0
-                       and len(options)==1 and not ((raw[7]^int(options[0],16))&0xffc5fc86))
+        ddk_ok = raw[3:5] == [0x10711, 862890]
+        identity_ok = (raw[1] == out["core_revision"] == 0x0001000d
+                       and raw[2] == out["core_id"] == 0x01150000
+                       and ddk_ok and raw[6] in (0, raw[1])
+                       and len(options) == 1 and raw[7] == int(options[0], 16) == 0x60218)
         out["features"] = dict(zip(("core_revision","core_id","ddk_version_raw","ddk_build_raw","software_core_id","software_core_revision","build_options"),raw[1:8]))
         out["structure_sizes_match_initializer"] = vector_ok
         out["identity_matches"] = bool(identity_ok)
@@ -151,8 +154,8 @@ def firmware_info_report(snapshot, stderr, live):
         out["verified"] = bool(live and live["init_complete"] and out["attempted"]==out["issued"]==out["complete"]==1 and
                                out["read"]==out["write"]==out["kicker"]==1 and raw[0] in (1,3) and 0<out["polls"]<=10000 and
                                out["kick"] in (0xac8,0xae8) and not out["error"] and not out["mismatches"] and vector_ok and identity_ok and packet_ok)
-        out["ddk_build_identity"] = "Raw slots only; legacy host code normally supplies version/build, so this does not prove firmware DDK provenance"
-        out["native_private_layouts"] = "Nine private layouts still need bridge/native translation before rendering"
+        out["ddk_build_identity"] = "Firmware reports Intel 1.7.17 build 862890" if ddk_ok else "Firmware version/build mismatch"
+        out["software_revision_supplied"] = bool(raw[6])
         return out
     except (KeyError, TypeError, ValueError) as error:
         return {"verified":False, "status_error":str(error), "snapshot":snapshot}

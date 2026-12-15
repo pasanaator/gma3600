@@ -44,26 +44,28 @@ The packet format and host-control acknowledgement offset are also checked.
 The cached `firmware_info` sysfs file records the complete raw reply, original
 size vector, fixed packet, hardware ID/revision, kick offset, CCB offsets,
 completion, error and mismatch mask. Reading it performs no MMIO or queue work.
-The runner independently checks the packet, trace metadata, identities, masked
+The runner independently checks the packet, trace metadata, identities, exact
 build options, all 13 sizes and sealed ownership before reporting
 `firmware_info_verified_resources_retained`.
 
-Feature words are hardware revision/ID, raw DDK version/build, software core
-ID/revision and build options. **The old host driver fills the DDK version/build
-slots itself after GETMISCINFO.** This port preserves the raw words, including
-zero; it never substitutes host constants and claims they came from firmware.
-This reply therefore cannot establish self-reported firmware DDK provenance.
-The software core ID is also retained as a raw enum: its numeric mapping is
-absent from the public kernel headers, so it is not guessed to equal 545.
-The pinned initializer/package hashes remain separate evidence.
+The current check follows Intel 20120717 `SGXDevInitCompatCheck` and
+`SGXGetMiscInfoUkernel` in `services4/srvkm/devices/sgx/sgxinit.c`.
+The host clears the feature record before the kick. Firmware must supply
+DDK version `0x10711`, build `862890` and the initializer's exact build
+options `0x60218`. The host supplies version and build only for the separate
+`DRIVER_SGXREV` request. The cached raw reply is preserved on mismatch.
+The package hashes provide independent evidence of the input artifacts.
 
-The kernel mismatch mask uses bit 0 for hardware revision, bit 1 for hardware
-ID, bit 2 reserved, bit 3 for software revision, bit 4 for masked
-build options, and bits 8..20 for each of the 13 sizes. Positive `error` values
-are Linux errno numbers. A completed reply may still fail compatibility checks.
-Nine private native layouts still need translation/audit before render work;
-matching the initializer's vector is not permission to forward arbitrary legacy
-commands or use the newer private structs unchanged.
+Hardware revision and ID must match both the registers and the D2500HN
+values `0x0001000d` and `0x01150000`. Intel permits firmware to omit the
+software revision by setting it to zero. Any supplied software revision
+must match the hardware revision. The software core ID remains a raw enum.
+
+Mismatch bits 0 through 4 record hardware revision, hardware ID, DDK
+version or build, software revision and build options respectively.
+Bits 8 through 20 record individual size mismatches. A completed reply
+with any mismatch blocks submission. Positive `error` values are Linux
+errno numbers. Matching layouts still require i386-to-native translation.
 
 ## Atom procedure
 

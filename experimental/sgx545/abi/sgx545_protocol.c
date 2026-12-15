@@ -116,9 +116,13 @@ static int submit_request(const struct sgx545_session *s, const struct sgx545_br
 	ret = ops->copy_in(ctx, &input, r->param_in, length);
 	if (ret)
 		return ret;
+	/* Intel only consumes the optional job context for FIX_HW_BRN_31620,
+	 * absent on SGX545 profile 10131. Bind an omitted word to the file's
+	 * sole active context. Registration still requires the exact token. */
 	if (cmd == SGX545_CMD_KICK) {
-		if (k->device != s->device || k->context != s->context)
+		if (k->device != s->device || (k->context && k->context != s->context))
 			return -ENOENT;
+		k->context = s->context;
 		if (k->first > 1 || k->last > 1 || k->dependency > 1 ||
 		    (k->dependency && !k->ta3d_sync) || k->src_count > 8 ||
 		    k->dst_count > SGX545_MAX_DESTINATIONS || k->ta_count > 32 || k->d3_count > 4)
@@ -134,8 +138,9 @@ static int submit_request(const struct sgx545_session *s, const struct sgx545_br
 		/* No user address or user-selected firmware entry reaches the backend. */
 		k->dst_pointer = k->service = k->cache = 0;
 	} else {
-		if (t->device != s->device || t->context != s->context)
+		if (t->device != s->device || (t->context && t->context != s->context))
 			return -ENOENT;
+		t->context = s->context;
 		if (t->src_count > 5 || t->dst_count > 5)
 			return -EINVAL;
 		/* Multipass transfers retaining earlier counters need separate tracking. */

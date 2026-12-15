@@ -211,14 +211,22 @@ int gma_sgx_live_info(struct gma_sgx_live *l)
 		if (!ret) {
 			if (now(l)-started >= GMA_SGX_INFO_DEADLINE_US) break;
 			f->complete = 1;
-			/* No synthetic DDK version/build: those slots are host-filled in
-			 * the legacy driver. Preserve the raw firmware data, including zero. */
-			if (f->sample.words[1] != f->core_revision) f->mismatches |= 1U;
-			if (f->sample.words[2] != f->core_id) f->mismatches |= 2U;
-			/* SW core ID is a firmware enum with no numeric definition in
-			 * the public kernel headers. Preserve it; do not guess 545. */
-			if (!f->sample.words[6] || f->sample.words[6] != f->core_revision) f->mismatches |= 8U;
-			if ((f->sample.words[7] ^ l->boot.plan.info.build_options) & 0xffc5fc86U) f->mismatches |= 16U;
+			/* SGXDevInitCompatCheck in the Intel 20120717 driver reads
+			 * these seven words from firmware. Only DRIVER_SGXREV fills
+			 * in the DDK identity on the host. Require the exact client
+			 * options here, independent of hybrid kernel build flags. */
+			if (f->sample.words[1] != f->core_revision || f->core_revision != 0x0001000d)
+				f->mismatches |= 1U;
+			if (f->sample.words[2] != f->core_id || f->core_id != 0x01150000)
+				f->mismatches |= 2U;
+			if (f->sample.words[3] != SGX545_DDK_VERSION || f->sample.words[4] != SGX545_DDK_BUILD)
+				f->mismatches |= 4U;
+			/* The Intel ABI uses zero to omit only the SW revision check.
+			 * Word 5 is an opaque SW core enum, not a hardware ID. */
+			if (f->sample.words[6] && f->sample.words[6] != f->core_revision)
+				f->mismatches |= 8U;
+			if (f->sample.words[7] != l->boot.plan.info.build_options)
+				f->mismatches |= 16U;
 			for (i=0; i<GMA_SGX_INFO_SIZES; i++)
 				if (f->sample.words[8+i] != f->expected[i]) f->mismatches |= 1U << (8+i);
 			snapshot(l);

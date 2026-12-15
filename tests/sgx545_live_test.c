@@ -14,6 +14,7 @@ struct task_struct *test_current=&task;
 int test_in_interrupt;
 static uint32_t registers_[4096];
 static uint64_t clock_us;
+static int info_skip_sw, info_missing_ddk;
 static int info_pending, info_error, info_mismatch, info_started, info_kicks, info_fault, info_bad_kick, stalled;
 static int job_pending, job_reject, job_fault, job_lost, job_timeout;
 static unsigned job_polls;
@@ -92,7 +93,9 @@ int gma3600_sgx_native_info_sample(void *runtime,struct gma_sgx_info_sample *out
     assert(runtime==&task && info_started && info_kicks==1);
     if(info_pending)return -EAGAIN;
     memset(out,0,sizeof(*out));out->read=out->write=out->kicker=1;out->words[0]=3;
-    out->words[1]=0x1000d;out->words[2]=0x1150000;out->words[5]=0x80;out->words[6]=0x1000d;
+    out->words[1]=0x1000d;out->words[2]=0x1150000;out->words[5]=0x80;
+    if (!info_missing_ddk) { out->words[3]=0x10711; out->words[4]=862890; }
+    if (!info_skip_sw) out->words[6]=0x1000d;
     out->words[7]=captured_info.build_options;
     for(i=0;i<13;i++)out->words[8+i]=captured_info.struct_sizes[i];
     if(info_mismatch>=0)out->words[info_mismatch]^=1;
@@ -107,6 +110,7 @@ static void setup(void)
     /* Independent mock power cycles; production exposes no unseal operation. */
     memset(&live,0,sizeof(live));memset(registers_,0,sizeof(registers_));clock_us=1000;
     held=sealed=writes=reads=arms=resets=published=polls=releases=seals=0;
+    info_skip_sw=info_missing_ddk=0;
     info_pending=info_error=info_started=info_kicks=info_fault=info_bad_kick=stalled=0;info_mismatch=-1;
     job_polls=job_pending=job_reject=job_fault=job_lost=job_timeout=0;
     registers_[0x1c/4]=0x1150000;registers_[0x20/4]=0x1000d;
@@ -137,13 +141,26 @@ int main(void)
     setup();assert(gma_sgx_live_info(&live)==-EACCES && !writes && !reads);
     assert(!start() && !gma_sgx_live_info(&live) && info_kicks==1 && live.info.complete && !live.info.mismatches);
     before=reads+writes;assert(gma_sgx_live_info(&live)==-EALREADY && before==reads+writes);
-    assert(!live.info.sample.words[3] && !live.info.sample.words[4]); /* No invented DDK version/build. */
+    assert(live.info.sample.words[3]==0x10711 && live.info.sample.words[4]==862890);
     gma_sgx_live_detach(&live);before=reads+writes;assert(gma_sgx_live_info(&live)==-EACCES && before==reads+writes);
     setup();assert(!start());info_error=1;assert(gma_sgx_live_info(&live)==-EINVAL && live.info.error==EINVAL && !info_kicks && held && !releases);
     setup();assert(!start());info_bad_kick=1;assert(gma_sgx_live_info(&live)==-EPROTO && !info_kicks && held && !releases);
     setup();assert(!start());info_pending=1;assert(gma_sgx_live_info(&live)==-ETIMEDOUT && live.info.polls==10000 && held && !releases);
     setup();assert(!start());info_pending=stalled=1;assert(gma_sgx_live_info(&live)==-ETIMEDOUT && live.info.polls==10000 && held && !releases);
     setup();assert(!start());info_fault=1;assert(gma_sgx_live_info(&live)==-EIO && info_kicks==1 && held && !releases);
+    setup();assert(!start());info_skip_sw=1;
+    assert(!gma_sgx_live_info(&live) && !live.info.sample.words[6]);
+    setup();assert(!start());info_missing_ddk=1;
+    assert(gma_sgx_live_info(&live)==-EPROTO && live.info.mismatches==4 && held && !releases);
+    assert(!live.info.sample.words[3] && !live.info.sample.words[4]);
+    for(unsigned i=1;i<=7;i++) {
+        const unsigned masks[]={0,1,2,4,4,0,8,16};
+        if (i==5) continue;
+        setup();assert(!start());info_mismatch=i;
+        assert(gma_sgx_live_info(&live)==-EPROTO && live.info.mismatches==masks[i]);
+        assert(live.info.error==EPROTO && held && !releases);
+        assert(gma_sgx_live_execute(&live,&(struct gma_sgx_job){0})==-EACCES && !live.issued);
+    }
     for(unsigned i=8;i<21;i++) {
         setup();assert(!start());info_mismatch=i;
         assert(gma_sgx_live_info(&live)==-EPROTO && live.info.complete && live.info.mismatches==(1U<<i) && held && !releases);

@@ -602,6 +602,13 @@ static int client_copy_out(void *ctx, __u64 dst, const void *src, u32 bytes)
     memcpy((void *)(uintptr_t)dst, src, bytes);
     return 0;
 }
+static int client_submit(void *ctx, u32 command, const struct sgx545_submission *input)
+{
+    struct gma_sgx_file *f = ctx;
+    u32 context = command == SGX545_CMD_KICK ? input->kick.context : input->transfer.context;
+    assert(context && context == f->session.context);
+    return backend_submit(ctx, command, input);
+}
 static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32 bytes,
                           void *output, u32 reply_bytes)
 {
@@ -611,7 +618,7 @@ static int client_request(struct gma_sgx_file *f, u32 cmd, const u32 *input, u32
         .heap_info = backend_heap_info, .alloc_device = backend_alloc_device,
         .free_device = backend_free_device, .init_connect = backend_init_connect,
         .register_hw = backend_register_hw, .unregister_hw = backend_unregister_hw,
-        .submit = backend_submit,
+        .submit = client_submit,
         .client_info = backend_client_info, .sgx_misc = backend_sgx_misc,
     };
     struct sgx545_bridge_request r = {
@@ -1083,6 +1090,7 @@ static void client_live_submission(void)
     assert(backend_create_context(other,&other_ctx)==-EBUSY);
     assert(!bridge_mmap(&file,&vma));
     rawio=false; assert(bridge_mmap(&file,&vma)==-EBUSY); rawio=true;
+    assert(client_request(f,103,reg,24,&render,12)==-ENOENT);
     reg[5]=ctx.context;
     assert(!client_request(f,103,reg,24,&render,12));
     reg[3]=180;
@@ -1109,7 +1117,12 @@ static void client_live_submission(void)
     counter->write_pending=1;
     assert(render_commit(&plan)==-EAGAIN && !counter->read_pending && !ta->control);
     counter->write_pending=0;
+    k->context=ctx.context+1;
+    assert(client_request(f,86,(const u32 *)k,564,reply,4)==-ENOENT && !live.issued);
+    k->context=0;
     assert(!client_request(f,86,(const u32 *)k,564,reply,4) && !reply[0]);
+    assert(!k->context); /* Only the private copy is normalized. */
+    k->context=ctx.context;
     assert(!event_request(f,69,wait,8,reply,8) && !reply[0]);
     assert(!event_request(f,69,wait,8,reply,8) && reply[0]==9);
     assert(live.issued==1 && ta->control==1 && ta->ta_count==1 && !ta->d3_count);
@@ -1132,7 +1145,11 @@ static void client_live_submission(void)
     t->device=f->session.device; t->context=ctx.context;
     t->ccb=ccb.kernel_mem; t->offset=512; t->hw_address=transfer.address;
     t->src_count=1; t->src[0]=ccb.sync.handle;
+    t->context=ctx.context+1;
+    assert(client_request(f,96,(const u32 *)t,88,reply,4)==-ENOENT && live.issued==2);
+    t->context=0;
     assert(!client_request(f,96,(const u32 *)t,88,reply,4) && live.issued==3);
+    assert(!t->context);
     assert(copy->src_count==1 && copy->status_count==1 && counter->read_pending==2);
     assert(copy->status[0].address==transfer.address+180 && copy->status[0].value==1);
     fail_cleanup=true;

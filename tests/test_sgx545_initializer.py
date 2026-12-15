@@ -227,7 +227,7 @@ class InitializerTests(unittest.TestCase):
 
     def test_firmware_info_checks_fresh_reply_packet_identity_and_all_sizes(self):
         sizes=[688,480,1224,220,208,60,68,492,56,80,180,68,32]
-        raw=[3,0x1000d,0x1150000,0,0,0x80,0x1000d,0x60218]+sizes
+        raw=[3,0x1000d,0x1150000,0x10711,862890,0x80,0x1000d,0x60218]+sizes
         packet=[0x173,3,0,0xf4006000,0,0,0,0]
         csv=lambda words:",".join("%08x"%v for v in words)
         snapshot={k:"1" for k in ("attempted","issued","complete","polls","read","write","kicker")}
@@ -239,10 +239,22 @@ class InitializerTests(unittest.TestCase):
         result=runner.firmware_info_report(snapshot,trace,live)
         self.assertTrue(result["verified"])
         self.assertEqual(result["features"]["software_core_id"],0x80) # preserve enum without guessing its numeric mapping
-        self.assertEqual(result["features"]["ddk_build_raw"],0) # never fabricate host DDK version/build
+        self.assertEqual(result["features"]["ddk_build_raw"],862890)
+        self.assertTrue(result["software_revision_supplied"])
+        changed=raw.copy(); changed[6]=0
+        skipped=runner.firmware_info_report({**snapshot,"raw":csv(changed)},trace,live)
+        self.assertTrue(skipped["verified"])
+        self.assertFalse(skipped["software_revision_supplied"])
+        changed=raw.copy(); changed[3:5]=[0,0]
+        missing=runner.firmware_info_report({**snapshot,"raw":csv(changed)},trace,live)
+        self.assertFalse(missing["verified"])
+        self.assertEqual(missing["features"]["ddk_build_raw"],0)
+        changed=raw.copy(); changed[7]^=1
+        self.assertFalse(runner.firmware_info_report({**snapshot,"raw":csv(changed)},
+                                                     trace.replace("60218","60219"),live)["verified"])
         for key,value in (("complete","0"),("read","0"),("kicker","2"),("issued","0"),("error","110"),("mismatches","00000100"),("kick","00000900")):
             self.assertFalse(runner.firmware_info_report({**snapshot,key:value},trace,live)["verified"])
-        for i in range(8,21):
+        for i in (1,2,3,4,6,7,*range(8,21)):
             changed=raw.copy();changed[i]^=1
             self.assertFalse(runner.firmware_info_report({**snapshot,"raw":csv(changed)},trace,live)["verified"])
         changed=packet.copy();changed[3]+=4096
