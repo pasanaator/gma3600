@@ -29,7 +29,7 @@ def preflight(root, release, machine):
     if (pci / "driver").is_symlink() or any((root / "module" / name).exists()
             for name in ("gma500_gfx", "gma3600", "gma3600_sgx_services", "powervr_sgx")):
         raise ValueError("Existing graphics driver detected. Reboot with the temporary boot options")
-    if read(root / SEARCH):
+    if (root / SEARCH).read_bytes() != b"\n":
         raise ValueError("A custom firmware path is already active. Left it unchanged")
 
 
@@ -63,7 +63,7 @@ def load(root, target, run):
     if len(children) != 1 or (children[0] / "driver").is_symlink():
         raise ValueError("Expected one unbound SGX545 1.0.13 companion")
     path = root / SEARCH
-    if read(path):
+    if path.read_bytes() != b"\n":
         raise ValueError("Firmware path changed before load")
     try:
         # The SGX module requests its image synchronously at probe. Only the
@@ -73,7 +73,11 @@ def load(root, target, run):
             raise ValueError("Cannot select the private firmware directory")
         run(["insmod", target / "powervr_sgx.ko"])
     finally:
-        path.write_text("\n")
+        # param_set_copystring stores a newline literally, making the
+        # firmware loader search / first. Clear the first byte instead.
+        path.write_bytes(b"\0")
+        if path.read_bytes() != b"\n":
+            raise ValueError("Could not clear the private firmware path")
     run(["udevadm", "settle", "--timeout=15"])
     nodes = list((children[0] / "drm").glob("renderD*"))
     if len(nodes) != 1 or not (children[0] / "driver").is_symlink():

@@ -27,6 +27,16 @@ class LoaderTests(unittest.TestCase):
         self.search = self.root / loader.SEARCH
         self.search.parent.mkdir(parents=True)
         self.search.write_text("\n")
+        # Model the kernel's C string setter and newline-terminated getter.
+        write = Path.write_bytes
+
+        def sysfs_write(path, data):
+            if path == self.search:
+                self.assertEqual(data, b"\0")
+                return write(path, b"\n")
+            return write(path, data)
+
+        self.enterContext(patch.object(Path, "write_bytes", sysfs_write))
         self.stage = self.root / "stage"
         self.stage.mkdir()
         self.child = self.pci / "gma3600.sgx_open.0"
@@ -49,6 +59,9 @@ class LoaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Existing"):
             self.check()
         (self.pci / "driver").unlink()
+        self.search.write_text("\n\n")
+        with self.assertRaisesRegex(ValueError, "custom firmware"):
+            self.check()
         self.search.write_text("/opt/firmware")
         with self.assertRaisesRegex(ValueError, "custom firmware"):
             self.check()
