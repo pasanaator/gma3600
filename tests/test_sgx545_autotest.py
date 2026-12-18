@@ -73,7 +73,7 @@ class InstallTests(unittest.TestCase):
         build = Path("/build")
         for readable in (True, False):
             with patch("subprocess.run") as run, patch("os.access", return_value=readable), \
-                    patch.object(desktop, "render_node", return_value=node), \
+                    patch.object(desktop, "drm_nodes", return_value=(Path("/dev/dri/card0"), node)), \
                     patch.object(desktop, "start") as start:
                 install.launch(build)
             start.assert_called_once_with(build, automatic=True)

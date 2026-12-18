@@ -63,7 +63,6 @@ def check_console():
     if not shutil.which("sudo"):
         raise ValueError("Your desktop account needs sudo for package and module loading")
     loader.preflight(Path("/sys"), os.uname().release, os.uname().machine)
-    desktop.check_xorg()
     # Do this before installing packages or compiling anything.
     lock = Path("/sys/kernel/security/lockdown")
     if lock.is_file() and re.search(r"\[(integrity|confidentiality)\]", lock.read_text()):
@@ -78,7 +77,7 @@ def launch(root):
                     root], check=True)
     # On a fresh console the login's group list predates the install. Grant
     # access only to the new SGX render node for the life of that device.
-    render = desktop.render_node()
+    _, render = desktop.drm_nodes()
     if not os.access(render, os.R_OK | os.W_OK):
         subprocess.run(["sudo", "/usr/bin/setfacl", "-m", f"u:{os.getuid()}:rw", render],
                        check=True)
@@ -103,8 +102,6 @@ def main():
         print("Private build and results directory:", run, flush=True)
         subprocess.run(["/usr/bin/python3", "-B", desktop.TOOLS / "sgx545_desktop.py", "build",
                         root, "--jobs", str(args.jobs)], check=True)
-        # Recheck after the build so a failed install never loads half a pair.
-        desktop.check_xorg()
         desktop.mesa_environment(root / "mesa")
         launch(root)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

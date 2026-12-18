@@ -149,22 +149,63 @@ class LoaderTests(unittest.TestCase):
         with patch.dict(os.environ, {"DISPLAY": ":1"}), self.assertRaises(ValueError):
             desktop.start(self.root)
 
-    def test_detect_legacy_xorg_profile_regardless_of_filename(self):
-        profiles = Path(__file__).resolve().parents[1] / "xorg"
-        local = self.root / "xorg.conf.d"
-        local.mkdir()
-        path = local / "20-gma3600.conf"
-        path.write_text((profiles / "20-gma3600-shadowfb.conf").read_text())
-        with self.assertRaisesRegex(ValueError, "20-gma3600.conf.*glamor"):
-            desktop.check_xorg(self.root)
-        path.write_text((profiles / "20-gma3600.conf").read_text() +
-                        '\n# Option "AccelMethod" "none"\n')
-        desktop.check_xorg(self.root, Path("/dev/dri/card0"))
-        with self.assertRaisesRegex(ValueError, "expected /dev/dri/card1"):
-            desktop.check_xorg(self.root, Path("/dev/dri/card1"))
-        path.write_text(path.read_text().replace("PCI:0:2:0", "PCI:1:0:0")
-                        .replace("Intel GMA 3600", "Other GPU"))
-        desktop.check_xorg(self.root, Path("/dev/dri/card1"))
+    def test_xorg_only_selects_parent_display(self):
+        # The D2500HN exposes both a PCI KMS card and an auxiliary DRM card.
+        # Exercise the reported ordering and a boot with shifted minor numbers.
+        for parent, child in ((0, 1), (2, 0)):
+            with self.subTest(parent=parent), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                pci = root / loader.PCI
+                (pci / "drm" / f"card{parent}").mkdir(parents=True)
+                sgx = pci / "gma3600.sgx_open.0"
+                (sgx / "drm" / f"card{child}").mkdir(parents=True)
+                (sgx / "drm/renderD128").mkdir()
+                (root / sgx.name).symlink_to(sgx)
+                with patch.object(Path, "is_char_device", return_value=True), \
+                        patch.object(Path, "is_symlink", return_value=False):
+                    card, render = desktop.drm_nodes(root)
+                self.assertEqual(card, Path(f"/dev/dri/card{parent}"))
+                self.assertEqual(render, Path("/dev/dri/renderD128"))
+                options = desktop.xorg_options(root, card)
+                config = Path(options[options.index("-config") + 1])
+                fragments = Path(options[options.index("-configdir") + 1])
+                log = Path(options[options.index("-logfile") + 1])
+                for path in (config, fragments, log):
+                    self.assertTrue(path.is_relative_to(root))
+                layout = config.read_text()
+                self.assertIn('Screen 0 "GMA3600 Screen"', layout)
+                self.assertIn('Device "GMA3600 KMS"', layout)
+                self.assertIn('Option "AutoAddGPU" "false"', layout)
+                self.assertIn('Option "AutoBindGPU" "false"', layout)
+                device = (fragments / "20-gma3600.conf").read_text()
+                self.assertIn('Identifier "GMA3600 KMS"', device)
+                self.assertIn('Driver "modesetting"', device)
+                self.assertIn('BusID "PCI:0:2:0"', device)
+                self.assertIn(f'Option "kmsdev" "{card}"', device)
+                self.assertIn('Option "AccelMethod" "glamor"', device)
+                self.assertNotIn(f"/dev/dri/card{child}", device)
+                self.assertNotIn(str(render), device)
+
+    def test_start_passes_private_config_to_xorg(self):
+        nodes = Path("/dev/dri/card0"), Path("/dev/dri/renderD128")
+        with patch.dict(os.environ, {"DISPLAY": "", "WAYLAND_DISPLAY": ""}), \
+                patch("os.geteuid", return_value=1000), patch("os.isatty", return_value=True), \
+                patch("os.ttyname", return_value="/dev/tty1"), patch("shutil.which", return_value=True), \
+                patch("os.access", return_value=True), patch("os.stat") as stat, \
+                patch.object(desktop, "drm_nodes", return_value=nodes), \
+                patch.object(desktop, "session_environment", return_value={}), \
+                patch("os.execvpe") as launch:
+            stat.return_value.st_mode = 0o755
+            desktop.start(self.root, automatic=True)
+        args = launch.call_args.args[1]
+        client, server = args[:args.index("--")], args[args.index("--") + 1:]
+        self.assertIn("--automatic", client)
+        self.assertEqual(server[:4], ["/usr/lib/xorg/Xorg", ":0", "vt1", "-keeptty"])
+        self.assertTrue(Path(server[server.index("-config") + 1]).is_file())
+        self.assertTrue(Path(server[server.index("-configdir") + 1]).is_dir())
+        self.assertIn("-logfile", server)
+        with self.assertRaises(ValueError):
+            desktop.xorg_options(self.root, nodes[1])
 
     def test_match_display_to_auxiliary_render_node(self):
         child = self.child / "drm/renderD128"

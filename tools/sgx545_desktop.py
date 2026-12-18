@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from sgx545_desktop_verify import find_game, mesa_environment, validate_glx, verify, verify_gles
@@ -45,10 +46,6 @@ def build(args):
     firmware(source, out / "firmware", args.mesa_archive)
     mesa(out / "mesa", args.cache.resolve(), args.offline, True)
     print("Private desktop build prepared in", out)
-    try:
-        check_xorg()
-    except (ValueError, OSError) as exc:
-        print(f"Before rebooting, check the Xorg configuration ({exc})", file=sys.stderr)
 
 
 def session_environment(root):
@@ -59,28 +56,6 @@ def session_environment(root):
     env.update(XDG_SESSION_TYPE="x11", SGX545_BUILD=str(root))
     env.pop("LC_ALL", None)
     return env
-
-
-def check_xorg(directory=Path("/etc/X11"), card=None):
-    """Recognize the repository's existing modesetting profiles in local config."""
-    paths = [directory / "xorg.conf", *sorted((directory / "xorg.conf.d").glob("*.conf"))]
-    for path in paths:
-        if not path.is_file():
-            continue
-        config = re.sub(r"(?m)#.*$", "", path.read_text(errors="replace"))
-        for section in re.findall(r'(?ims)^\s*Section\s+"Device"(.*?)^\s*EndSection', config):
-            if not re.search(r'(?im)^\s*Driver\s+"modesetting"', section):
-                continue
-            if not re.search(r'(?im)^\s*(?:BusID\s+"PCI:0:2:0"|Identifier\s+"[^"]*GMA[ _-]*3600)', section):
-                continue
-            options = {k.lower(): v for k, v in
-                       re.findall(r'(?im)^\s*Option\s+"([^"]+)"\s+"([^"]*)"', section)}
-            if (options.get("accelmethod", "glamor").lower() != "glamor" or
-                    options.get("shadowfb", "").lower() in ("true", "yes", "on", "1") or
-                    options.get("dri", "3") == "2"):
-                raise ValueError(f"{path} conflicts with glamor/DRI3. See docs/SGX545-DESKTOP.md")
-            if card and "kmsdev" in options and options["kmsdev"] != str(card):
-                raise ValueError(f"{path} selects {options['kmsdev']}, expected {card}")
 
 
 def display_card(render):
@@ -94,15 +69,55 @@ def display_card(render):
     return Path("/dev/dri") / cards[0]
 
 
-def render_node():
-    devices = list(Path("/sys/bus/auxiliary/devices").glob("gma3600.sgx_open.*/drm/renderD*"))
+def drm_nodes(auxiliary=Path("/sys/bus/auxiliary/devices")):
+    devices = list(auxiliary.glob("gma3600.sgx_open.*/drm/renderD*"))
     if len(devices) != 1 or not re.fullmatch("renderD[0-9]+", devices[0].name):
         raise ValueError("Expected one SGX render node")
-    check_xorg(card=display_card(devices[0]))
+    card = display_card(devices[0])
     node = Path("/dev/dri") / devices[0].name
-    if not node.is_char_device() or node.is_symlink():
-        raise ValueError("Missing DRM render device")
-    return node
+    for path in (card, node):
+        if not path.is_char_device() or path.is_symlink():
+            raise ValueError(f"Missing DRM device {path}")
+    return card, node
+
+
+def xorg_options(root, card):
+    """Select the PCI display exclusively, even when SGX exposes a second card."""
+    if not re.fullmatch(r"/dev/dri/card[0-9]+", str(card)):
+        raise ValueError("Invalid KMS card path")
+    directory = Path(tempfile.mkdtemp(dir=root, prefix="xorg-"))
+    config = directory / "xorg.conf"
+    fragments = directory / "xorg.conf.d"
+    fragments.mkdir()
+    # Xorg still reads /usr/share/X11/xorg.conf.d for system input drivers.
+    # Supply both local paths so installed ShadowFB profiles cannot take over.
+    (fragments / "20-gma3600.conf").write_text(f'''Section "Device"
+    Identifier "GMA3600 KMS"
+    Driver "modesetting"
+    BusID "PCI:0:2:0"
+    Option "kmsdev" "{card}"
+    Option "AccelMethod" "glamor"
+EndSection
+''')
+    config.write_text('''Section "ServerFlags"
+    Option "AutoAddGPU" "false"
+    Option "AutoBindGPU" "false"
+EndSection
+
+Section "Screen"
+    Identifier "GMA3600 Screen"
+    Device "GMA3600 KMS"
+    DefaultDepth 24
+EndSection
+
+Section "ServerLayout"
+    Identifier "SGX545 Desktop"
+    Screen 0 "GMA3600 Screen"
+EndSection
+''')
+    log = directory / "Xorg.log"
+    print(f"Xorg display {card} (PCI:0:2:0). Log: {log}", flush=True)
+    return ["-config", str(config), "-configdir", str(fragments), "-logfile", str(log)]
 
 
 def start(root, automatic=False):
@@ -115,7 +130,8 @@ def start(root, automatic=False):
     for name in ("startx", "dbus-run-session", "glxinfo", "xfce4-session", "xauth"):
         if not shutil.which(name):
             raise ValueError("Missing " + name)
-    if not os.access(render_node(), os.R_OK | os.W_OK):
+    card, render = drm_nodes()
+    if not os.access(render, os.R_OK | os.W_OK):
         raise ValueError("No accessible SGX render node. Check the module log and render group")
     env = session_environment(root)
     server = "/usr/lib/xorg/Xorg"
@@ -124,7 +140,7 @@ def start(root, automatic=False):
     options = ["--automatic"] if automatic else []
     os.execvpe("startx", ["startx", "/usr/bin/python3", "-B", str(TOOLS / "sgx545_desktop.py"),
                           "session", str(root), *options, "--", server, ":0", "vt" + vt[1],
-                          "-keeptty", "-nolisten", "tcp"], env)
+                          "-keeptty", "-nolisten", "tcp", *xorg_options(root, card)], env)
 
 
 def session(root, automatic=False):

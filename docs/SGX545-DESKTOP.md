@@ -108,34 +108,32 @@ needed, an access control entry for your user on the SGX render node for
 this boot. It leaves groups, system Mesa and module installation directories
 alone. The loader restores the firmware search path after probe.
 
-If the command flags a conflicting Xorg profile, check for an older
-ShadowFB profile or a fixed `kmsdev` selecting the wrong card. Only if you
-previously installed the conflicting profile at this path, set it aside.
+The launcher creates a private Xorg layout and configuration directory for
+each run. It selects the modesetting driver on PCI `0:2:0` and finds the
+display card through the SGX render node's PCI parent. On a board with
+`card0` for display and `card1` for SGX, only `card0` drives the screen.
+Mesa still uses the SGX render node. This prevents Xorg from claiming
+the same display through both modesetting and fbdev.
 
-```sh
-sudo mv -n /etc/X11/xorg.conf.d/20-gma3600.conf /etc/X11/xorg.conf.d/20-gma3600.conf.sgx-backup
-```
+The test session skips local profiles under `/etc/X11`, including custom
+input settings. Debian's system profiles in `/usr/share/X11/xorg.conf.d`
+still apply. No files need to be moved or changed.
 
-If startup stops before there is an archive, share the first error and any
-`build/glxinfo.txt` or `build/build.log` under the printed run directory.
+If startup stops before there is an archive, check the first error and
+`build/xorg-*/Xorg.log` under the printed run directory. Look for
+`ServerLayout "SGX545 Desktop"` and `Device "GMA3600 KMS"`. The log may
+include your kernel command line and local paths. Review it before sharing.
+The same run may also contain `build/glxinfo.txt` or `build/build.log`.
 For a running session the text window log is in `results/monitor.log`.
 Relevant system messages can be collected over SSH.
 
 ```sh
 sudo dmesg | grep -Ei 'sgx|gma3600|drm|firmware|fault|hang' | tail -160
-grep -Ei 'glamor|dri3|aiglx|\(EE\)' "$HOME/.local/share/xorg/Xorg.0.log"
 ```
 
 ## Recovery
 
-Exit the game and log out of Xfce. If you set aside the ShadowFB profile,
-restore it before returning to the normal desktop.
-
-```sh
-sudo mv -n /etc/X11/xorg.conf.d/20-gma3600.conf.sgx-backup /etc/X11/xorg.conf.d/20-gma3600.conf
-```
-
-Reboot normally. If the screen freezes,
+Exit the game, log out of Xfce and reboot normally. If the screen freezes,
 use SSH to collect the log and run `sudo systemctl reboot`. If the system
 is unresponsive, use the board's reset as a last resort. Boot the previous
 working entry without the temporary options. Never unload, unbind or reload
