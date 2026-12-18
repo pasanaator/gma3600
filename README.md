@@ -9,9 +9,12 @@ run this in your existing checkout as your normal user.
 git pull --ff-only origin main && ./sgx545
 ```
 
-Open Minecraft Java Edition 1.7.10 in the resulting Xfce desktop. The
-test automatically shows `glxinfo -B`, saves full GLX output, checks GLES2
-pixels and monitors the game's completed GPU jobs until logout.
+**Current milestone: faster OpenGL ES 2.0 rendering.** The default test
+starts a lightweight Xfce session, shows `glxinfo -B`, checks GLES2 pixels
+and times five [GLES2 workloads](docs/SGX545-DESKTOP.md#gles2-performance)
+on the SGX545. Leave the desktop idle for those ten seconds. You can then
+open Minecraft Java Edition 1.7.10 for automatic GPU monitoring until logout.
+The speed change on the D2500HN still needs measurement.
 
 **Hardware rendering confirmed on the D2500HN.** With the open firmware
 and native Mesa 26.2.5, the board reported direct PowerVR SGX545 OpenGL 2.1

@@ -72,21 +72,25 @@ def check_console():
             raise ValueError("Use home and checkout paths without spaces, colons or shell wildcards")
 
 
-def launch(root):
+def launch(root, *, fast=True, diagnostics=False):
     subprocess.run(["sudo", "/usr/bin/python3", "-I", desktop.TOOLS / "sgx545_desktop_load.py",
-                    root], check=True)
+                    root, *(["--fast"] if fast else [])], check=True)
     # On a fresh console the login's group list predates the install. Grant
     # access only to the new SGX render node for the life of that device.
     _, render = desktop.drm_nodes()
     if not os.access(render, os.R_OK | os.W_OK):
         subprocess.run(["sudo", "/usr/bin/setfacl", "-m", f"u:{os.getuid()}:rw", render],
                        check=True)
-    desktop.start(root, automatic=True)
+    desktop.start(root, automatic=True, fast=fast, diagnostics=diagnostics)
 
 
 def main():
     parser = argparse.ArgumentParser(prog="./sgx545", description=__doc__, epilog=f"One-boot GRUB options: {BOOT}")
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
+    parser.add_argument("--compat", action="store_true",
+                        help="Use normal Xfce compositing, queue depth and CPU wake latency")
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="Enable extra Mesa logging to trace Java OpenGL error 1280")
     args = parser.parse_args()
     try:
         check_console()
@@ -103,7 +107,7 @@ def main():
         subprocess.run(["/usr/bin/python3", "-B", desktop.TOOLS / "sgx545_desktop.py", "build",
                         root, "--jobs", str(args.jobs)], check=True)
         desktop.mesa_environment(root / "mesa")
-        launch(root)
+        launch(root, fast=not args.compat, diagnostics=args.diagnostics)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"SGX545 setup stopped ({error}). If loading began, reboot normally.\n")
 

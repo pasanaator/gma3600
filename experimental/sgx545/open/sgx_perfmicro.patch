@@ -1,0 +1,167 @@
+SPDX-License-Identifier: MIT
+Adapt The1TrueJoe/powervr_sgx ec4f94e mesa/tests/perf/sgx_perfmicro.c
+for the fixed 720x480 -c workload. Pause outside the timing loop for
+per-client DRM sampling and check the rendered result for each case.
+
+--- a/sgx_perfmicro.c
++++ b/sgx_perfmicro.c
+@@ -72,6 +72,10 @@
+    }
+    glBindAttribLocation(p, 0, "pos");
+    glLinkProgram(p);
++   GLint linked;
++   glGetProgramiv(p, GL_LINK_STATUS, &linked);
++   if (!linked)
++      exit(1);
+    return p;
+ }
+ 
+@@ -90,14 +94,19 @@
+ }
+ 
+ /* frames a second of draw() over secs, each rendered (end_frame) */
+-static double
+-run(double secs, void (*draw)(void))
++static void
++run(double secs, void (*draw)(void), const char *name, int r, int g, int b)
+ {
+    unsigned frames = 0;
+    double t0, t;
+ 
+    draw();
+    end_frame();
++   if (glGetError() != GL_NO_ERROR)
++      exit(1);
++   printf("begin %s\n", name);
++   if (getchar() != 'B')
++      exit(1);
+    t0 = now();
+    do {
+       if (clear_frames)
+@@ -107,13 +116,25 @@
+       frames++;
+       t = now();
+    } while (t - t0 < secs);
+-   return frames / (t - t0);
++   /* Inside the grid and away from checker boundaries at 720x480.
++    * Validate outside the timed interval. Allow RGBA8 blend rounding. */
++   GLubyte px[4] = {0};
++   glReadPixels(67, 45, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
++   if (glGetError() != GL_NO_ERROR || abs(px[0] - r) > 3 ||
++       abs(px[1] - g) > 3 || abs(px[2] - b) > 3) {
++      fprintf(stderr, "%s: invalid pixel %u %u %u or GL error\n", name,
++              px[0], px[1], px[2]);
++      exit(1);
++   }
++   printf("end %u %.9f\n", frames, t - t0);
++   if (getchar() != 'E')
++      exit(1);
+ }
+ 
+ #define QUADS 8
+ 
+ static GLuint p_flat, p_tex, quad_vbo, mesh_vbo, mesh_ibo, tex;
+-static GLint u_color, u_z;
++static GLint u_color;
+ static unsigned mesh_indices;
+ 
+ static void
+@@ -136,25 +157,6 @@
+ }
+ 
+ static void
+-draw_fill_depth(void)
+-{
+-   glUseProgram(p_flat);
+-   glDisable(GL_BLEND);
+-   glEnable(GL_DEPTH_TEST);
+-   glDepthFunc(GL_LESS);
+-   glClear(GL_DEPTH_BUFFER_BIT);
+-   glBindBuffer(GL_ARRAY_BUFFER, quad_vbo);
+-   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+-   for (int i = 0; i < QUADS; i++) {
+-      glUniform4f(u_color, i / (float)QUADS, 0.5f, 0.25f, 0.5f);
+-      glUniform1f(u_z, 0.9f - 1.8f * i / QUADS);
+-      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+-   }
+-   glUniform1f(u_z, 0.0f);
+-   glDisable(GL_DEPTH_TEST);
+-}
+-
+-static void
+ draw_blend(void)
+ {
+    glUseProgram(p_flat);
+@@ -225,6 +227,8 @@
+       default: return 2;
+       }
+    }
++   if (w != 720 || h != 480 || !clear_frames || depth || !(secs > 0 && secs <= 30))
++      return 2;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (!eglInitialize(dpy, NULL, NULL)) {
+@@ -250,12 +254,13 @@
+       return 1;
+    }
+    printf("renderer: %s (%s)\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
++   if (getchar() != 'R')
++      return 1;
+    glViewport(0, 0, w, h);
+ 
+    p_flat = program("attribute vec2 pos;\nuniform float z;\nvoid main() { gl_Position = vec4(pos, z, 1.0); }\n",
+                     "precision mediump float;\nuniform vec4 color;\nvoid main() { gl_FragColor = color; }\n");
+    u_color = glGetUniformLocation(p_flat, "color");
+-   u_z = glGetUniformLocation(p_flat, "z");
+    p_tex = program("attribute vec2 pos;\nvarying vec2 uv;\n"
+                    "void main() { uv = pos * 0.5 + 0.5; gl_Position = vec4(pos, 0.0, 1.0); }\n",
+                    "precision mediump float;\nuniform sampler2D t;\nvarying vec2 uv;\n"
+@@ -271,6 +276,8 @@
+    {
+       uint32_t *texels = malloc(256 * 256 * 4);
+ 
++      if (!texels)
++         return 1;
+       for (int i = 0; i < 256 * 256; i++)
+          texels[i] = ((i >> 4) ^ (i >> 12)) & 1 ? 0xff40c0ffu : 0xff202020u;
+       glGenTextures(1, &tex);
+@@ -287,6 +294,8 @@
+       GLushort *ix = malloc((G - 1) * (G - 1) * 6 * sizeof(*ix));
+       unsigned k = 0;
+ 
++      if (!v || !ix)
++         return 1;
+       for (int y = 0; y < G; y++)
+          for (int x = 0; x < G; x++) {
+             v[2 * (y * G + x)] = -0.9f + 1.8f * x / (G - 1);
+@@ -309,25 +318,10 @@
+       free(ix);
+    }
+ 
+-   {
+-      double px = (double)w * h * QUADS / 1e6, fps;
+-
+-      fps = run(secs, draw_fill);
+-      printf("fill: %.1f fps, %.0f Mpix/s\n", fps, fps * px);
+-      if (depth) {
+-         fps = run(secs, draw_fill_depth);
+-         printf("fill-depth: %.1f fps, %.0f Mpix/s\n", fps, fps * px);
+-      }
+-      fps = run(secs, draw_blend);
+-      printf("fill-blend: %.1f fps, %.0f Mpix/s\n", fps, fps * px);
+-      fps = run(secs, draw_tex);
+-      printf("tex: %.1f fps, %.0f Mtexel-pix/s\n", fps, fps * px);
+-      fps = run(secs, draw_verts);
+-      printf("verts: %.1f fps, %.2f Mtri/s\n", fps, fps * mesh_indices / 3 / 1e6);
+-      fps = run(secs, draw_rows);
+-      printf("rows: %.1f fps, %.2f Mtri/s\n", fps, fps * mesh_indices / 3 / 1e6);
+-   }
+-   if (glGetError() != GL_NO_ERROR)
+-      printf("GL error at the end\n");
++   run(secs, draw_fill, "fill", 223, 128, 64);
++   run(secs, draw_blend, "fill-blend", 191, 127, 64);
++   run(secs, draw_tex, "tex", 32, 32, 32);
++   run(secs, draw_verts, "verts", 51, 204, 102);
++   run(secs, draw_rows, "rows", 12, 204, 102);
+    return 0;
+ }

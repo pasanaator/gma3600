@@ -76,12 +76,34 @@ class InstallTests(unittest.TestCase):
                     patch.object(desktop, "drm_nodes", return_value=(Path("/dev/dri/card0"), node)), \
                     patch.object(desktop, "start") as start:
                 install.launch(build)
-            start.assert_called_once_with(build, automatic=True)
+            start.assert_called_once_with(build, automatic=True, fast=True, diagnostics=False)
+            self.assertEqual(run.call_args_list[0].args[0][-2:], [build, "--fast"])
             self.assertEqual(run.call_args_list[0].args[0][:3], ["sudo", "/usr/bin/python3", "-I"])
             self.assertEqual(run.call_count, 1 if readable else 2)
             if not readable:
                 self.assertEqual(run.call_args.args[0],
                                  ["sudo", "/usr/bin/setfacl", "-m", f"u:{os.getuid()}:rw", node])
+
+    def test_fast_profile_stays_out_of_xorg_and_game_queue_settings(self):
+        for fast in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                    "DISPLAY": ":1", "SGX_SLOTS": "3", "SGX545_FAST": "1",
+                    "SGX545_DIAGNOSTICS": "1"}, clear=True), patch("os.geteuid", return_value=1000), \
+                    patch.object(desktop, "mesa_environment", return_value={"PATH": "/usr/bin:/bin"}), \
+                    patch("subprocess.check_output", return_value=GLX), patch("os.execvpe") as launch:
+                desktop.session(Path(tmp), automatic=True, fast=fast, diagnostics=not fast)
+                env = launch.call_args.args[2]
+                self.assertNotIn("SGX_SLOTS", env)
+                self.assertEqual("SGX545_FAST" in env, fast)
+                self.assertEqual("SGX545_DIAGNOSTICS" in env, not fast)
+                if fast:
+                    self.assertEqual(env["vblank_mode"], "1")
+                    wm = Path(env["PATH"].split(":")[0]) / "xfwm4"
+                    self.assertTrue(os.access(wm, os.X_OK))
+                    self.assertIn("--compositor=off", wm.read_text())
+                else:
+                    self.assertNotIn("vblank_mode", env)
+                    self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
     def test_session_runs_monitor_only_after_glx_check(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DISPLAY": ":1"}), \
@@ -99,6 +121,30 @@ class InstallTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 desktop.session(root, automatic=True)
             launch.assert_not_called()
+
+
+class SupervisorTests(unittest.TestCase):
+    def test_mesa_logging_is_opt_in(self):
+        for enabled in (False, True):
+            env = {"DISPLAY": ":1", "SGX545_DIAGNOSTICS": "1" if enabled else "0"}
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True), \
+                    patch("os.geteuid", return_value=1000), patch("subprocess.Popen") as popen, \
+                    patch.object(auto, "desktop_exited", return_value=False), patch.object(auto, "run") as run:
+                auto.supervise(Path(tmp) / "build")
+                child = popen.call_args_list[0].kwargs["env"]
+                self.assertNotIn("SGX545_DIAGNOSTICS", child)
+                self.assertEqual(run.call_args.kwargs["diagnostics"], enabled)
+                for key in ("MESA_DEBUG", "MESA_LOG_FILE_AUTO", "MESA_LOG_LEVEL"):
+                    self.assertEqual(key in child, enabled)
+
+    def test_wait_for_desktop_exit(self):
+        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE) as desktop:
+            self.assertFalse(auto.desktop_exited(desktop, 0))
+            with patch("os.pidfd_open", side_effect=PermissionError):
+                self.assertFalse(auto.desktop_exited(desktop, 0))
+            desktop.stdin.close()
+            self.assertTrue(auto.desktop_exited(desktop, 5))
+            self.assertEqual(desktop.wait(), 0)
 
 
 class WatchTests(unittest.TestCase):
@@ -134,6 +180,44 @@ class WatchTests(unittest.TestCase):
             waits = iter([False, False, True])
             auto.watch(None, {}, self.results, lambda _: next(waits))
         self.assertFalse((self.results / "report.json").exists())
+
+    def test_steady_game_updates_report_without_constant_repaints_and_repacking(self):
+        checkpoints = []
+        archive = self.root / "sgx545-results.tar.gz"
+        count = auto.ARCHIVE_INTERVAL + 3
+
+        def wait(seconds):
+            with tarfile.open(archive) as current:
+                if "report.json" in current.getnames():
+                    checkpoints.append(json.load(current.extractfile("report.json"))["verified_windows"])
+            return len(checkpoints) == count
+
+        samples = [{5: (i * 100, i)} for i in range(count + 1)]
+        with patch.object(auto, "find_game", return_value=7), patch.object(auto, "identity", return_value=b"123"), \
+                patch.object(auto, "snapshot", side_effect=samples), patch.object(auto, "game_errors") as errors, \
+                patch.object(auto, "bundle", wraps=auto.bundle) as bundle, patch("builtins.print") as printed:
+            auto.watch(None, {}, self.results, wait)
+        errors.assert_not_called()
+        self.assertEqual(printed.call_count, 2)  # detected, verified
+        self.assertEqual(bundle.call_count, 4)  # detected, verified, checkpoint, logout
+        self.assertEqual(checkpoints, [1] * auto.ARCHIVE_INTERVAL + [1 + auto.ARCHIVE_INTERVAL] * 3)
+        with tarfile.open(archive) as final:
+            self.assertEqual(json.load(final.extractfile("report.json"))["verified_windows"], count)
+
+    def test_benchmark_failure_keeps_gles_proof_and_game_monitor(self):
+        def confirm(root, results):
+            (results / "gles2.json").write_text(json.dumps({"pixel_checks_passed": True}))
+
+        with patch.object(auto, "mesa_environment", return_value={"LD_LIBRARY_PATH": "/private"}), \
+                patch("subprocess.check_output", return_value=GLX), \
+                patch.object(auto, "verify_gles", side_effect=confirm), \
+                patch.object(auto, "benchmark", side_effect=ValueError("insufficient renders")), \
+                patch.object(auto, "watch") as watch:
+            auto.run(self.build, self.results, lambda _: True)
+        watch.assert_called_once()
+        with tarfile.open(self.root / "sgx545-results.tar.gz") as report:
+            self.assertTrue(json.load(report.extractfile("gles2.json"))["pixel_checks_passed"])
+            self.assertEqual(json.load(report.extractfile("perfmicro.json"))["status"], "failed")
 
     def test_gles_failure_still_monitors_and_reports_no_private_files(self):
         (self.results / "launcher.log").write_text("private")

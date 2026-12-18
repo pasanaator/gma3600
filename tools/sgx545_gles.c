@@ -233,7 +233,8 @@ int sgx545_gles_read(struct sgx545_gles *g, unsigned char *rgba, size_t bytes)
 {
 	if (!ready(g, rgba, bytes))
 		return -1;
-	glFinish();
+	/* GLES2 glReadPixels into client memory already waits for the draw.
+	 * Avoid a second synchronization point and a separate driver flush. */
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
 	glReadPixels(0, 0, g->width, g->height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 	return gl_check("GLES2 readback");

@@ -1,3 +1,4 @@
 # Patch context/removal lines must preserve the pinned upstream whitespace.
 experimental/sgx545/patches/*.patch -whitespace
 experimental/sgx545/open/patches/*.patch -whitespace
+experimental/sgx545/open/sgx_perfmicro.patch -whitespace

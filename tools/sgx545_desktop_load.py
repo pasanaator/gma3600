@@ -62,7 +62,7 @@ def stage_files(build, target, release):
     (target / FW).write_bytes(image)
 
 
-def load(root, target, run):
+def load(root, target, run, *, fast=False):
     pci = root / PCI
     run(["modprobe", "-a", *PREREQUISITES])
     run(["insmod", target / "gma3600.ko", "refclk=27000", "sgx_open=1"])
@@ -80,7 +80,10 @@ def load(root, target, run):
         path.write_text(str(target))
         if read(path) != str(target):
             raise ValueError("Cannot select the private firmware directory")
-        run(["insmod", target / "powervr_sgx.ko"])
+        # Cedarview C2 has a 20 us exit latency and can delay game timers.
+        # Upstream releases the QoS request 100 ms after GPU work ends.
+        options = ["cpu_latency_us=15"] if fast else []
+        run(["insmod", target / "powervr_sgx.ko", *options])
     finally:
         # param_set_copystring stores a newline literally, making the
         # firmware loader search / first. Clear the first byte instead.
@@ -95,8 +98,9 @@ def load(root, target, run):
 
 
 def main():
-    if len(sys.argv) != 2 or not sys.flags.isolated or os.geteuid() != 0:
-        sys.exit("Use sudo /usr/bin/python3 -I tools/sgx545_desktop_load.py BUILD")
+    if (len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--fast"])
+            or not sys.flags.isolated or os.geteuid() != 0):
+        sys.exit("Use sudo /usr/bin/python3 -I tools/sgx545_desktop_load.py BUILD [--fast]")
     os.environ.clear()
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     root = Path("/sys")
@@ -105,7 +109,8 @@ def main():
         preflight(root, kernel.release, kernel.machine)
         with tempfile.TemporaryDirectory(dir="/run", prefix="sgx545-") as tmp:
             stage_files(Path(sys.argv[1]), Path(tmp), kernel.release)
-            node = load(root, Path(tmp), lambda args: subprocess.run(args, check=True))
+            node = load(root, Path(tmp), lambda args: subprocess.run(args, check=True),
+                        fast=len(sys.argv) == 3)
         print("Open SGX545 render node:", "/dev/dri/" + node)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"Desktop startup stopped ({error}). Do not unbind or unload. Reboot normally.")

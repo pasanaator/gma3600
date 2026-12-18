@@ -14,11 +14,26 @@ import time
 from sgx545_desktop_verify import find_game, mesa_environment, validate_glx, verify, verify_gles
 from sgx545_desktop_load import warn_kernel
 from sgx545_open_build import build as modules, kernel_build_dir
-from sgx545_open_firmware import build as firmware
+from sgx545_open_firmware import SOURCE_COMMIT, build as firmware
 from sgx545_mesa import stage as mesa
 
 TOOLS = Path(__file__).resolve().parent
 CACHE = Path.home() / ".cache/gma3600"
+
+
+def build_perfmicro(source, out):
+    # Use the same committed objects as the render driver, including offline.
+    bench = out / "sgx_perfmicro.c"
+    bench.write_bytes(subprocess.check_output([
+        "git", "--no-replace-objects", "-C", source, "show",
+        SOURCE_COMMIT + ":mesa/tests/perf/sgx_perfmicro.c"],
+        env=dict(os.environ, GIT_NO_LAZY_FETCH="1")))
+    patch = TOOLS.parent / "experimental/sgx545/open/sgx_perfmicro.patch"
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-d", out, "-i", patch], check=True)
+    subprocess.run(["cc", "-m64", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-D_POSIX_C_SOURCE=200809L", "-DEGL_NO_PLATFORM_SPECIFIC_TYPES",
+                    bench, "-l:libEGL.so.1", "-l:libGLESv2.so.2", "-o", out / "sgx-perfmicro"],
+                   check=True)
 
 
 def build_gles(out):
@@ -43,6 +58,7 @@ def build(args):
     subprocess.run([sys.executable, "-c", "import mako"], check=True)
     modules(source, args.kdir.resolve(), out, args.jobs, args.offline)
     build_gles(out)
+    build_perfmicro(source, out)
     firmware(source, out / "firmware", args.mesa_archive)
     mesa(out / "mesa", args.cache.resolve(), args.offline, True)
     print("Private desktop build prepared in", out)
@@ -51,7 +67,7 @@ def build(args):
 def session_environment(root):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("LIBGL_", "MESA_", "GALLIUM_", "DRI_", "LD_", "SGX_",
-                                "GBM_", "__GLX_", "__EGL_", "EGL_", "GLX_"))}
+                                "GBM_", "__GLX_", "__EGL_", "EGL_", "GLX_", "SGX545_"))}
     env.update(mesa_environment(root / "mesa"))
     env.update(XDG_SESSION_TYPE="x11", SGX545_BUILD=str(root))
     env.pop("LC_ALL", None)
@@ -122,7 +138,7 @@ EndSection
     return ["-config", str(config), "-configdir", str(fragments), "-logfile", str(log)]
 
 
-def start(root, automatic=False):
+def start(root, automatic=False, *, fast=False, diagnostics=False):
     if os.geteuid() == 0 or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         raise ValueError("Start as your normal user from a local text console")
     if not os.isatty(0) or not (vt := re.fullmatch(r"/dev/tty([1-9][0-9]*)", os.ttyname(0))):
@@ -140,12 +156,19 @@ def start(root, automatic=False):
     if not os.access(server, os.X_OK) or os.stat(server).st_mode & 0o6000:
         raise ValueError("Expected Debian's unprivileged Xorg executable")
     options = ["--automatic"] if automatic else []
+    if fast:
+        # Xorg's glamor contexts need less queue depth. session_environment
+        # removes this override in the X client before launching any games.
+        env["SGX_SLOTS"] = "3"
+        options.append("--fast")
+    if diagnostics:
+        options.append("--diagnostics")
     os.execvpe("startx", ["startx", "/usr/bin/python3", "-B", str(TOOLS / "sgx545_desktop.py"),
                           "session", str(root), *options, "--", server, ":0", "vt" + vt[1],
                           "-keeptty", "-nolisten", "tcp", *xorg_options(root, card)], env)
 
 
-def session(root, automatic=False):
+def session(root, automatic=False, *, fast=False, diagnostics=False):
     if os.geteuid() == 0 or not os.environ.get("DISPLAY"):
         raise ValueError("The X11 session must run as your desktop user")
     env = session_environment(root)
@@ -153,6 +176,17 @@ def session(root, automatic=False):
     (root / "glxinfo.txt").write_text(info)
     gl = validate_glx(info)
     print("Direct GLX:", gl["renderer"], gl["version"], flush=True)
+    if fast:
+        # Start xfwm4 without redirecting each window through the compositor.
+        # Mesa interval zero by default, still allowing applications to set it.
+        env["PATH"] = str(TOOLS / "sgx545-xfce") + os.pathsep + env["PATH"]
+        # A saved xfwm4 restart command can bypass the wrapper or persist
+        # --compositor=off. Keep the test's session cache separate across boots.
+        env["XDG_CACHE_HOME"] = str(CACHE / "fast-desktop")
+        env["vblank_mode"] = "1"
+        env["SGX545_FAST"] = "1"
+    if diagnostics:
+        env["SGX545_DIAGNOSTICS"] = "1"
     client = ["/usr/bin/python3", "-B", str(TOOLS / "sgx545_autotest.py"), str(root)] if automatic else ["xfce4-session"]
     os.execvpe("dbus-run-session", ["dbus-run-session", "--", *client], env)
 
@@ -172,6 +206,8 @@ def main():
     client = sub.add_parser("session", help="internal startx client")
     client.add_argument("output", type=Path)
     client.add_argument("--automatic", action="store_true")
+    client.add_argument("--fast", action="store_true")
+    client.add_argument("--diagnostics", action="store_true")
     v = sub.add_parser("verify")
     v.add_argument("pid", nargs="?", type=int, help="optional Minecraft Java PID")
     v.add_argument("--output", type=Path, default=os.environ.get("SGX545_BUILD"))
@@ -185,7 +221,7 @@ def main():
         elif args.action == "start":
             start(root)
         elif args.action == "session":
-            session(root, args.automatic)
+            session(root, args.automatic, fast=args.fast, diagnostics=args.diagnostics)
         else:
             report = root / ("game-" + str(time.time_ns()))
             pid = find_game() if args.pid is None else args.pid

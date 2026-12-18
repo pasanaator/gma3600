@@ -96,6 +96,17 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(loader.load(self.root, self.stage, self.insmod), "renderD129")
         self.assertEqual(self.search.read_text(), "\n")
 
+    def test_fast_loader_scopes_cpu_latency_to_sgx(self):
+        calls = []
+
+        def run(args):
+            calls.append(args)
+            self.insmod(args)
+
+        loader.load(self.root, self.stage, run, fast=True)
+        self.assertEqual([cmd for cmd in calls if "cpu_latency_us=15" in cmd],
+                         [["insmod", self.stage / "powervr_sgx.ko", "cpu_latency_us=15"]])
+
     def test_restore_search_even_on_probe_error(self):
         def fail(args):
             if args[0] == "insmod" and args[1].name == "powervr_sgx.ko":
@@ -198,10 +209,13 @@ class LoaderTests(unittest.TestCase):
                 patch.object(desktop, "session_environment", return_value={}), \
                 patch("os.execvpe") as launch:
             stat.return_value.st_mode = 0o755
-            desktop.start(self.root, automatic=True)
+            desktop.start(self.root, automatic=True, fast=True, diagnostics=True)
+        self.assertEqual(launch.call_args.args[2]["SGX_SLOTS"], "3")
         args = launch.call_args.args[1]
         client, server = args[:args.index("--")], args[args.index("--") + 1:]
         self.assertIn("--automatic", client)
+        self.assertIn("--fast", client)
+        self.assertIn("--diagnostics", client)
         self.assertEqual(server[:4], ["/usr/lib/xorg/Xorg", ":0", "vt1", "-keeptty"])
         self.assertTrue(Path(server[server.index("-config") + 1]).is_file())
         self.assertTrue(Path(server[server.index("-configdir") + 1]).is_dir())

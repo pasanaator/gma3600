@@ -1,0 +1,4 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Only on the test desktop's PATH. Leave the user's xfconf settings alone.
+exec /usr/bin/xfwm4 "$@" --compositor=off

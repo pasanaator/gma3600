@@ -176,7 +176,8 @@ class DesktopTests(unittest.TestCase):
             log.write(b"Mesa: error: GL_INVALID_ENUM in glGetIntegerv(GL_FAKE_ENUM) /private/path\n")
             log.flush()
             self.assertFalse(list(auto.game_errors(self.process, b"wrong start")))
-            auto.watch(self.gallium, desktop.validate_glx(GLX), results, lambda _: True, self.proc)
+            auto.watch(self.gallium, desktop.validate_glx(GLX), results, lambda _: True, self.proc,
+                       diagnostics=True)
         with tarfile.open(self.root / "sgx545-results.tar.gz") as archive:
             self.assertEqual(set(archive.getnames()), {"status.txt", "gl-errors.json"})
             self.assertEqual(json.load(archive.extractfile("gl-errors.json")), [

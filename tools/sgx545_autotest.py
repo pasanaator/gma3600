@@ -6,18 +6,21 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import sys
 import tarfile
 import time
 
+from sgx545_perfmicro import benchmark
 from sgx545_desktop_verify import (GameCountError, activity, find_game, identity, mesa_environment,
                                    snapshot, validate_glx, verify_gles)
 
 INTERVAL = 10
+ARCHIVE_INTERVAL = 6  # successful samples between archive refreshes
 FILES = ("glxinfo.txt", "glxinfo-B.txt", "gles2.log", "gles2.json", "report.json",
-         "gl-errors.json", "status.txt")
+         "gl-errors.json", "status.txt", "perfmicro.json")
 
 
 def bundle(directory):
@@ -25,7 +28,7 @@ def bundle(directory):
     # environment, game files, screenshots, or arbitrary launcher logs.
     dest = directory.parent / "sgx545-results.tar.gz"
     tmp = directory / "archive.tmp"
-    with tarfile.open(tmp, "w:gz") as archive:
+    with tarfile.open(tmp, "w:gz", compresslevel=1) as archive:
         for name in FILES:
             path = directory / name
             if path.is_file() and not path.is_symlink():
@@ -75,10 +78,11 @@ def game_errors(process, start):
             continue
 
 
-def watch(gallium, report, results, wait, proc=Path("/proc")):
+def watch(gallium, report, results, wait, proc=Path("/proc"), *, diagnostics=False):
     """Take consecutive samples, even if the first one was on the title screen."""
     previous = None
     windows = 0
+    archived_windows = 0
     errors = []
     last_message = None
     while True:
@@ -90,10 +94,13 @@ def watch(gallium, report, results, wait, proc=Path("/proc")):
             start = identity(process)
             clients = snapshot(process, gallium, start)
             now = time.monotonic()
-            for entry in game_errors(process, start):
-                if entry not in errors and len(errors) < 32:
-                    errors.append(entry)
-                    print("Java GL_INVALID_ENUM (1280):", *entry, flush=True)
+            if diagnostics and len(errors) < 32:
+                for entry in game_errors(process, start):
+                    if entry not in errors:
+                        errors.append(entry)
+                        print("Java GL_INVALID_ENUM (1280):", *entry, flush=True)
+                        if len(errors) == 32:
+                            break
             if previous is None or previous[:2] != (pid, start):
                 previous = (pid, start, now, clients)
                 message = "Java detected. Enter a world and move around for at least 20 seconds."
@@ -105,8 +112,7 @@ def watch(gallium, report, results, wait, proc=Path("/proc")):
                 updated = True
                 report.update(delta, seconds=round(now - then, 3), verified_windows=windows,
                               private_gallium=True, visible_minecraft_confirmed=False)
-                message = (f"Java SGX activity verified. Sample {windows} had "
-                           f"{delta['completed_renders']} completed 3D jobs. "
+                message = ("Java SGX activity verified. Monitoring until logout. "
                            "Check the visible world and F3 FPS.")
         except GameCountError as error:
             previous = None
@@ -131,19 +137,29 @@ def watch(gallium, report, results, wait, proc=Path("/proc")):
             data = [{"error": "GL_INVALID_ENUM", "call": call, "enums": enums}
                     for call, *enums in errors]
             (results / "gl-errors.json").write_text(json.dumps(data, indent=2) + "\n")
-        if message != last_message or len(errors) != old_count:
+        # Save every sample above, but avoid terminal repaints and repeated
+        # compression of unchanged GLX output while the game is rendering.
+        changed = message != last_message
+        if changed:
             print(message, flush=True)
             (results / "status.txt").write_text(message + "\n")
-            bundle(results)
             last_message = message
+        if changed or len(errors) != old_count or windows - archived_windows >= ARCHIVE_INTERVAL:
+            bundle(results)
+            archived_windows = windows
         if wait(INTERVAL if previous else 2):
+            if windows != archived_windows:
+                bundle(results)
             return
 
 
-def run(root, results, wait):
+def run(root, results, wait, *, diagnostics=False):
     env = mesa_environment(root / "mesa")
     full = (root / "glxinfo.txt").read_text()
     report = validate_glx(full)
+    report["desktop_profile"] = "fast" if os.environ.get("SGX545_FAST") == "1" else "compat"
+    report["mesa_diagnostics"] = diagnostics
+    print("Desktop profile:", report["desktop_profile"], flush=True)
     (results / "glxinfo.txt").write_text(full)
     print("Direct GLX confirmed:", report["renderer"], report["version"], flush=True)
     try:
@@ -163,8 +179,37 @@ def run(root, results, wait):
                                                         "error": str(error)}) + "\n")
     else:
         print("GLES2 passed both textured readbacks and SGX completion checks.", flush=True)
+        bundle(results)
+        try:
+            benchmark(root, results, report["desktop_profile"])
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            print("GLES2 benchmark failed:", error, "See results/perfmicro.log", flush=True)
+            (results / "perfmicro.json").write_text(json.dumps(
+                {"status": "failed", "error": str(error)}) + "\n")
     bundle(results)
-    watch(Path(env["LD_LIBRARY_PATH"]) / "libgallium-26.2.5.so", report, results, wait)
+    if diagnostics:
+        print("Mesa GL_INVALID_ENUM diagnostics enabled.", flush=True)
+    watch(Path(env["LD_LIBRARY_PATH"]) / "libgallium-26.2.5.so", report, results, wait,
+          diagnostics=diagnostics)
+
+
+def desktop_exited(desktop, seconds):
+    # On Debian 13 Popen.wait(timeout=...) wakes about 20 times per second.
+    # A pidfd lets the kernel wake us only at logout or the next sample.
+    try:
+        fd = os.pidfd_open(desktop.pid)
+    except OSError:
+        try:
+            desktop.wait(timeout=seconds)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        return bool(poll.poll(seconds * 1000))
+    finally:
+        os.close(fd)
 
 
 def supervise(root):
@@ -174,22 +219,20 @@ def supervise(root):
     results.mkdir(mode=0o700)
     log = results / "monitor.log"
     log.touch(mode=0o600)
-    # Mesa opens MESA_LOG_FILE with truncation. Use separate files so
-    # the compositor, launcher and game cannot overwrite each other's errors.
-    env = dict(os.environ, MESA_DEBUG="1", MESA_LOG_FILE_AUTO="1", MESA_LOG_LEVEL="error")
+    env = os.environ.copy()
+    diagnostics = env.pop("SGX545_DIAGNOSTICS", "") == "1"
+    if diagnostics:
+        # One file per process so the compositor cannot overwrite game errors.
+        env.update(MESA_DEBUG="1", MESA_LOG_FILE_AUTO="1", MESA_LOG_LEVEL="error")
     desktop = subprocess.Popen(["xfce4-session"], env=env)
 
     def wait(seconds):
-        try:
-            desktop.wait(timeout=seconds)
-            return True
-        except subprocess.TimeoutExpired:
-            return False
+        return desktop_exited(desktop, seconds)
 
     # A separate viewer lets the user close the terminal without stopping
     # the test. Xfce's exit ends both the session and the sampling loop.
     if wait(2):
-        return desktop.returncode
+        return desktop.wait()
     viewer = None
     try:
         try:
@@ -200,7 +243,7 @@ def supervise(root):
             print("Status terminal unavailable:", error, file=sys.stderr)
         with log.open("a", buffering=1) as stream, redirect_stdout(stream):
             try:
-                run(root, results, wait)
+                run(root, results, wait, diagnostics=diagnostics)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print("Automatic checks stopped:", error, flush=True)
         return desktop.wait()
