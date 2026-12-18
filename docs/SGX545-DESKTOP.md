@@ -16,9 +16,28 @@ for this boot and starts Xfce. All graphics checks run automatically.
 **Experimental.** This targets Debian 13 amd64 on an Intel D2500HN with
 VGA, PCI `8086:0be1` and SGX545 1.0.13 (10131). The reference kernel is
 `6.12.117+deb13-amd64`. Other kernel versions trigger a warning and the
-installer continues. The open microkernel and native Mesa desktop still
-need physical testing. The earlier firmware success was on Intel 1.7 services.
-Leave that initializer, its i386 libraries and GL4ES out of this boot.
+installer continues. Leave the Intel 1.7 initializer, its i386 libraries
+and GL4ES out of this open firmware and Mesa session.
+
+## Hardware result
+
+The D2500HN tester reported a visible accelerated Xfce desktop and Minecraft
+at **4–6 FPS** with Fast graphics and two chunks. The board produced the
+following evidence in one session.
+
+- GLX reported direct, accelerated PowerVR SGX545 rendering with OpenGL 2.1,
+  GLSL 1.20 and Mesa 26.2.5.
+- Both GLES2 pixel readbacks passed. Each draw completed one SGX render job.
+- The monitor verified 18 intervals for the Java client. The last interval
+  had 189 completed 3D jobs over 10.094 seconds. Multiple jobs can contribute
+  to one frame. The FPS above comes from the tester.
+
+The same run had a flickering cursor and desktop details, plus Minecraft
+error 1280 (`GL_INVALID_ENUM`). The original results do not identify the
+offending call. The private Xorg session now uses a software cursor and
+disables page flips while keeping glamor and direct SGX rendering enabled.
+These display changes may cost performance and still need hardware
+confirmation. They do not change the OpenGL error state.
 
 ## Boot the test console
 
@@ -79,6 +98,15 @@ VSync off. Around 2 FPS is useful for this test.
   Each successful interval requires the private Gallium library and an
   increase in both render time and completed 3D jobs for the same Java
   DRM client. Compositor and GLES2 activity cannot satisfy this check.
+- The automatic Xfce session enables Mesa error logging to separate
+  temporary files in `/tmp`. The monitor checks only the Mesa log held
+  open by the detected Java process after confirming the SGX client and
+  private Gallium mapping. When it sees error 1280, it saves up to 32
+  distinct call names and enum combinations in `gl-errors.json`. Raw Mesa
+  logs stay local and may remain in `/tmp` after logout. If the game reports
+  1280, keep it open for another 10 seconds so the monitor can sample it.
+  A missing file means no matching error was captured. A launcher may
+  clear the debug settings, or a call may occur between samples.
 
 The window prints the path to **`~/sgx545-desktop/run-*/sgx545-results.tar.gz`**.
 Each run gets a new directory. The archive updates automatically with full and
@@ -88,7 +116,8 @@ screenshots and environment variables. Nothing is uploaded.
 
 Share that archive, your observed F3 FPS and whether you saw a usable desktop
 and a moving world. GPU jobs are not a frame count. A menu can generate jobs
-too, so the report leaves visible Minecraft rendering for you to confirm.
+too. The automated field `visible_minecraft_confirmed` stays false because
+only the tester can confirm what appeared on the screen.
 
 ## Setup details and troubleshooting
 

@@ -158,6 +158,31 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(sample["verified_3d_activity"])
             self.assertFalse(sample["visible_minecraft_confirmed"])
 
+    def test_game_enum_errors_are_filtered_and_archived(self):
+        results = self.root / "results"
+        results.mkdir()
+        (self.process / "maps").write_text(self.mapping + "1-2 r-xp 0 00:01 123 /liblwjgl64.so\n")
+        descriptors = self.process / "fd"
+        descriptors.mkdir()
+        with tempfile.NamedTemporaryFile(dir="/tmp", prefix="mesa_java_123_", suffix=".log") as log, \
+                tempfile.NamedTemporaryFile(dir="/tmp", prefix="mesa_java_321_", suffix=".log") as other:
+            (descriptors / "5").symlink_to(log.name)
+            (descriptors / "6").symlink_to(other.name)
+            (descriptors / "7").symlink_to("/nonexistent")
+            other.write(b"Mesa: error: GL_INVALID_ENUM in glEnable(0x1234)\n")
+            other.flush()
+            log.write(b"Mesa: error: GL_INVALID_ENUM in glTexParameter(pname=0xdead)\n" * 2)
+            log.write(b"Mesa: warning: private data\n" * 3000)
+            log.write(b"Mesa: error: GL_INVALID_ENUM in glGetIntegerv(GL_FAKE_ENUM) /private/path\n")
+            log.flush()
+            self.assertFalse(list(auto.game_errors(self.process, b"wrong start")))
+            auto.watch(self.gallium, desktop.validate_glx(GLX), results, lambda _: True, self.proc)
+        with tarfile.open(self.root / "sgx545-results.tar.gz") as archive:
+            self.assertEqual(set(archive.getnames()), {"status.txt", "gl-errors.json"})
+            self.assertEqual(json.load(archive.extractfile("gl-errors.json")), [
+                {"error": "GL_INVALID_ENUM", "call": "glTexParameter", "enums": ["0xdead"]},
+                {"error": "GL_INVALID_ENUM", "call": "glGetIntegerv", "enums": ["GL_FAKE_ENUM"]}])
+
     def test_native_gles_each_draw_requires_a_completion(self):
         # Exercise the actual blocking pipe protocol with a stand-in child.
         code = ("import os\nfor c in [b'R', b'0', b'1']:\n"

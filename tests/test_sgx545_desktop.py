@@ -183,6 +183,8 @@ class LoaderTests(unittest.TestCase):
                 self.assertIn('BusID "PCI:0:2:0"', device)
                 self.assertIn(f'Option "kmsdev" "{card}"', device)
                 self.assertIn('Option "AccelMethod" "glamor"', device)
+                self.assertIn('Option "SWcursor" "true"', device)
+                self.assertIn('Option "PageFlip" "false"', device)
                 self.assertNotIn(f"/dev/dri/card{child}", device)
                 self.assertNotIn(str(render), device)
 

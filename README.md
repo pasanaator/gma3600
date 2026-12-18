@@ -13,10 +13,15 @@ Open Minecraft Java Edition 1.7.10 in the resulting Xfce desktop. The
 test automatically shows `glxinfo -B`, saves full GLX output, checks GLES2
 pixels and monitors the game's completed GPU jobs until logout.
 
-This experimental build uses open SGX545 firmware and native Mesa on Debian 13
-amd64, profile 10131. It builds for the running kernel and warns if the
-release differs from `6.12.117+deb13-amd64`. The earlier successful Intel hybrid
-firmware boot used different firmware. Rendering on the board is unverified.
+**Hardware rendering confirmed on the D2500HN.** With the open firmware
+and native Mesa 26.2.5, the board reported direct PowerVR SGX545 OpenGL 2.1
+and passed both GLES2 pixel checks. Minecraft ran at **4–6 FPS** with Fast
+graphics and a two-chunk render distance. The tester also reported Xfce
+flicker and OpenGL error 1280. See the [run details and remaining issues](docs/SGX545-DESKTOP.md#hardware-result).
+
+This experimental Debian 13 amd64 build uses profile 10131. It builds for
+the running kernel and warns if the release differs from
+`6.12.117+deb13-amd64`. The Intel hybrid path below uses different firmware.
 
 ## Intel hybrid and display history
 
@@ -74,7 +79,9 @@ Services **0.19.1** and transport **0.11.0** add an explicit, one-shot
 Once sealed, resources remain pinned until reboot, on success or failure.
 The [first attempt](research/sgx545/d2500hn-live-preflight.json) stopped before
 GPU writes; 0.19.1 fixed the missing native pointer and subsequently booted
-firmware successfully. The next identity/size query remains unverified. This does not enable 3D rendering; the desktop still uses llvmpipe. The working host3 parent can be reused.
+firmware successfully. The next identity/size query remains unverified.
+That legacy setup still uses llvmpipe for the desktop. The working host3
+parent can be reused.
 The separated legacy SGX core now builds against 6.12.117; runtime rendering,
 the complete i386 compat bridge, and presentation remain unfinished. The normal
 1.0.4 display build stays the default. See also the

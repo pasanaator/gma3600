@@ -97,6 +97,8 @@ def xorg_options(root, card):
     BusID "PCI:0:2:0"
     Option "kmsdev" "{card}"
     Option "AccelMethod" "glamor"
+    Option "SWcursor" "true"
+    Option "PageFlip" "false"
 EndSection
 ''')
     config.write_text('''Section "ServerFlags"

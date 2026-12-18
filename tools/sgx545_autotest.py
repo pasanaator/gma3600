@@ -5,6 +5,8 @@ from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -14,7 +16,8 @@ from sgx545_desktop_verify import (GameCountError, activity, find_game, identity
                                    snapshot, validate_glx, verify_gles)
 
 INTERVAL = 10
-FILES = ("glxinfo.txt", "glxinfo-B.txt", "gles2.log", "gles2.json", "report.json", "status.txt")
+FILES = ("glxinfo.txt", "glxinfo-B.txt", "gles2.log", "gles2.json", "report.json",
+         "gl-errors.json", "status.txt")
 
 
 def bundle(directory):
@@ -31,19 +34,66 @@ def bundle(directory):
     return dest
 
 
+def enum_errors(data):
+    """Keep only GL entry points and enum tokens, never free-form messages."""
+    for line in data.decode("ascii", errors="replace").splitlines():
+        if not line.startswith("Mesa: error: GL_INVALID_ENUM in "):
+            continue
+        call = re.search(r"\bgl[A-Z][A-Za-z0-9_]{1,63}\b", line)
+        tokens = re.findall(r"\b(?:GL_[A-Z0-9_]{1,64}|0x[0-9a-fA-F]{1,8})\b", line.partition(" in ")[2])
+        yield (call[0] if call else "unknown", *tokens[:4])
+
+
+def game_errors(process, start):
+    """Sample only Mesa's private log held open by this verified Java process."""
+    try:
+        descriptors = list((process / "fd").iterdir())
+    except OSError:
+        return
+    for fd in descriptors:
+        try:
+            path = fd.readlink()
+            if path.parent != Path("/tmp") or not re.fullmatch(
+                    rf"mesa_.+_{process.name}_[a-zA-Z0-9_]{{6,8}}\.log", path.name):
+                continue
+            # Recheck the file and process after opening. Never follow a
+            # replacement symlink or block on a pipe when the JVM exits.
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as log:
+                info = os.fstat(log.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                        or not os.path.samestat(info, fd.stat()) or identity(process) != start):
+                    continue
+                # Bound work even for a game reporting errors every frame.
+                if info.st_size > 65536:
+                    data = log.read(32768).rpartition(b"\n")[0]
+                    log.seek(info.st_size - 32768)
+                    data += b"\n" + log.read(32768).partition(b"\n")[2]
+                else:
+                    data = log.read(65536)
+                yield from enum_errors(data)
+        except (OSError, ValueError):
+            continue
+
+
 def watch(gallium, report, results, wait, proc=Path("/proc")):
     """Take consecutive samples, even if the first one was on the title screen."""
     previous = None
     windows = 0
+    errors = []
     last_message = None
     while True:
         updated = False
+        old_count = len(errors)
         try:
             pid = find_game(proc)
             process = proc / str(pid)
             start = identity(process)
             clients = snapshot(process, gallium, start)
             now = time.monotonic()
+            for entry in game_errors(process, start):
+                if entry not in errors and len(errors) < 32:
+                    errors.append(entry)
+                    print("Java GL_INVALID_ENUM (1280):", *entry, flush=True)
             if previous is None or previous[:2] != (pid, start):
                 previous = (pid, start, now, clients)
                 message = "Java detected. Enter a world and move around for at least 20 seconds."
@@ -77,7 +127,11 @@ def watch(gallium, report, results, wait, proc=Path("/proc")):
             temp = results / "report.tmp"
             temp.write_text(json.dumps(report, indent=2) + "\n")
             temp.replace(results / "report.json")
-        if message != last_message:
+        if len(errors) != old_count:
+            data = [{"error": "GL_INVALID_ENUM", "call": call, "enums": enums}
+                    for call, *enums in errors]
+            (results / "gl-errors.json").write_text(json.dumps(data, indent=2) + "\n")
+        if message != last_message or len(errors) != old_count:
             print(message, flush=True)
             (results / "status.txt").write_text(message + "\n")
             bundle(results)
@@ -120,7 +174,10 @@ def supervise(root):
     results.mkdir(mode=0o700)
     log = results / "monitor.log"
     log.touch(mode=0o600)
-    desktop = subprocess.Popen(["xfce4-session"])
+    # Mesa opens MESA_LOG_FILE with truncation. Use separate files so
+    # the compositor, launcher and game cannot overwrite each other's errors.
+    env = dict(os.environ, MESA_DEBUG="1", MESA_LOG_FILE_AUTO="1", MESA_LOG_LEVEL="error")
+    desktop = subprocess.Popen(["xfce4-session"], env=env)
 
     def wait(seconds):
         try:
