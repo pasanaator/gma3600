@@ -32,10 +32,23 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(exc.exception.code, 1)
             run.assert_not_called()
 
+    def test_headers_follow_running_kernel(self):
+        release = "6.12.121+deb13-amd64"
+        query = subprocess.CompletedProcess([], 1, "", "")
+        with patch("os.uname") as uname, patch("subprocess.run", return_value=query), \
+                patch.object(install, "PACKAGES", ["git"]), patch.object(Path, "is_file") as prepared:
+            uname.return_value.release = release
+            self.assertEqual(desktop.kernel_build_dir(), Path("/lib/modules") / release / "build")
+            prepared.return_value = False
+            self.assertEqual(install.missing_packages(), ["git", f"linux-headers-{release}"])
+            prepared.return_value = True
+            self.assertEqual(install.missing_packages(), ["git"])
+
     def test_only_missing_dependencies(self):
         query = subprocess.CompletedProcess([], 1, "x all installed\ny amd64 installed\n"
                                             "z  not-installed\na i386 installed\n", "")
         with patch.object(install, "PACKAGES", ["x", "y", "z", "a", "missing"]), \
+                patch.object(Path, "is_file", return_value=True), \
                 patch("subprocess.run", return_value=query) as run:
             install.install()
             self.assertEqual(run.call_args_list[1:], [

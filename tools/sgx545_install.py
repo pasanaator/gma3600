@@ -15,8 +15,8 @@ import sgx545_desktop as desktop
 import sgx545_desktop_load as loader
 
 BOOT = "module_blacklist=gma500_gfx modprobe.blacklist=gma3600 systemd.unit=multi-user.target"
-PACKAGES = f"""
-linux-headers-{loader.KERNEL} build-essential patch git binutils ca-certificates xz-utils
+PACKAGES = """
+build-essential patch git binutils ca-certificates xz-utils
 python3 python3-mako sqv kmod udev libpam-systemd acl xinit xauth xserver-xorg-core
 xserver-xorg-input-libinput xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings thunar
 xfce4-terminal dbus-x11 mesa-utils libgl1 libglx0 libegl1 libgles2 libegl-dev libgles-dev
@@ -27,15 +27,19 @@ libwayland-client0 libwayland-server0 libexpat1 zlib1g libzstd1
 
 
 def missing_packages():
+    packages = PACKAGES.copy()
+    # Locally built kernels may provide a prepared tree without a Debian package.
+    if not (desktop.kernel_build_dir() / "include/config/kernel.release").is_file():
+        packages.append(f"linux-headers-{os.uname().release}")
     # dpkg-query exits 1 when even one requested package is absent.
     query = subprocess.run(["dpkg-query", "-W", "-f=${Package} ${Architecture} ${db:Status-Status}\\n",
-                            *PACKAGES], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                            *packages], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if query.returncode not in (0, 1):
         raise ValueError(query.stderr.strip())
     # A known but uninstalled package can have an empty Architecture field.
     installed = {line.split()[0] for line in query.stdout.splitlines()
                  if line.endswith((" amd64 installed", " all installed"))}
-    return [pkg for pkg in PACKAGES if pkg not in installed]
+    return [pkg for pkg in packages if pkg not in installed]
 
 
 def install():
@@ -88,7 +92,7 @@ def main():
     try:
         check_console()
     except (OSError, ValueError) as error:
-        parser.exit(1, f"{error}\nBoot {loader.KERNEL} without nomodeset, adding once in GRUB:\n"
+        parser.exit(1, f"{error}\nBoot without nomodeset, adding once in GRUB:\n"
                        f"{BOOT}\nNo changes made. See docs/SGX545-DESKTOP.md\n")
     try:
         install()

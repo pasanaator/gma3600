@@ -14,7 +14,8 @@ test automatically shows `glxinfo -B`, saves full GLX output, checks GLES2
 pixels and monitors the game's completed GPU jobs until logout.
 
 This experimental build uses open SGX545 firmware and native Mesa on Debian 13
-amd64, Linux 6.12.117, profile 10131. The earlier successful Intel hybrid
+amd64, profile 10131. It builds for the running kernel and warns if the
+release differs from `6.12.117+deb13-amd64`. The earlier successful Intel hybrid
 firmware boot used different firmware. Rendering on the board is unverified.
 
 ## Intel hybrid and display history

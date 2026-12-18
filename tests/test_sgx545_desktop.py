@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Exercise the one-boot desktop path without touching the host GPU or sysfs."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -41,13 +42,21 @@ class LoaderTests(unittest.TestCase):
         self.stage.mkdir()
         self.child = self.pci / "gma3600.sgx_open.0"
 
-    def check(self, kernel=loader.KERNEL, arch="x86_64"):
+    def check(self, kernel=loader.REFERENCE_KERNEL, arch="x86_64"):
         loader.preflight(self.root, kernel, arch)
 
-    def test_require_exact_board_and_kernel(self):
-        self.check()
-        with self.assertRaises(ValueError):
-            self.check(kernel="6.12.116+deb13-amd64")
+    def test_other_kernel_releases_only_warn(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.check()
+            self.assertEqual(stderr.getvalue(), "")
+        for release in ("6.12.116+deb13-amd64", "6.12.121+deb13-amd64"):
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.check(kernel=release)
+                self.assertIn("Warning", stderr.getvalue())
+                self.assertIn(release, stderr.getvalue())
+                self.assertIn(loader.REFERENCE_KERNEL, stderr.getvalue())
+
+    def test_require_exact_board_and_architecture(self):
         with self.assertRaises(ValueError):
             self.check(arch="i386")
         (self.pci / "device").write_text("0x0be2")
@@ -98,7 +107,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(self.search.read_text(), "\n")
 
     def test_stage_only_original_bytes(self):
-        report = dict(status="passed", kernel=loader.KERNEL, profile=10131,
+        report = dict(status="passed", kernel="6.12.121+deb13-amd64", profile=10131,
                       core_rev="0001000d", modules={})
         for folder, name in (("host", "gma3600"), ("render", "powervr_sgx")):
             (self.root / folder).mkdir()
@@ -109,14 +118,17 @@ class LoaderTests(unittest.TestCase):
         fw = self.root / "firmware/lib/firmware" / loader.FW
         fw.parent.mkdir(parents=True)
         fw.write_bytes(b"fixture")
+        with self.assertRaisesRegex(ValueError, "Rebuild for kernel"):
+            loader.stage_files(self.root, self.stage, loader.REFERENCE_KERNEL)
+        self.assertFalse(list(self.stage.iterdir()))
         with self.assertRaisesRegex(ValueError, "microkernel"):
-            loader.stage_files(self.root, self.stage)
+            loader.stage_files(self.root, self.stage, report["kernel"])
         with patch.object(loader, "FW_HASH", hashlib.sha256(b"fixture").hexdigest()):
-            loader.stage_files(self.root, self.stage)
+            loader.stage_files(self.root, self.stage, report["kernel"])
         self.assertEqual((self.stage / loader.FW).read_bytes(), b"fixture")
         module.write_bytes(b"different")
         with self.assertRaisesRegex(ValueError, "Module changed"):
-            loader.stage_files(self.root, self.stage)
+            loader.stage_files(self.root, self.stage, report["kernel"])
 
     def test_session_never_launches_on_software(self):
         with patch.dict(os.environ, {"DISPLAY": ":1", "LIBGL_ALWAYS_SOFTWARE": "1",

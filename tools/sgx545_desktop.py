@@ -11,7 +11,8 @@ import sys
 import time
 
 from sgx545_desktop_verify import find_game, mesa_environment, validate_glx, verify, verify_gles
-from sgx545_open_build import KERNEL, build as modules
+from sgx545_desktop_load import warn_kernel
+from sgx545_open_build import build as modules, kernel_build_dir
 from sgx545_open_firmware import build as firmware
 from sgx545_mesa import stage as mesa
 
@@ -109,8 +110,8 @@ def start(root, automatic=False):
         raise ValueError("Start as your normal user from a local text console")
     if not os.isatty(0) or not (vt := re.fullmatch(r"/dev/tty([1-9][0-9]*)", os.ttyname(0))):
         raise ValueError("Xorg requires a local virtual terminal")
-    if os.uname().release != KERNEL:
-        raise ValueError("Wrong kernel")
+    if not automatic:
+        warn_kernel(os.uname().release)
     for name in ("startx", "dbus-run-session", "glxinfo", "xfce4-session", "xauth"):
         if not shutil.which(name):
             raise ValueError("Missing " + name)
@@ -145,7 +146,7 @@ def main():
     b.add_argument("output", type=Path)
     b.add_argument("--source", type=Path, default=CACHE / "powervr_sgx")
     b.add_argument("--cache", type=Path, default=CACHE / "mesa-0.2.4")
-    b.add_argument("--kdir", type=Path, default=Path("/lib/modules") / KERNEL / "build")
+    b.add_argument("--kdir", type=Path, default=kernel_build_dir())
     b.add_argument("--mesa-archive", type=Path)
     b.add_argument("--offline", action="store_true")
     b.add_argument("--jobs", type=int, default=2)

@@ -14,8 +14,9 @@ both modules and firmware, checks the signed Mesa packages, loads the driver
 for this boot and starts Xfce. All graphics checks run automatically.
 
 **Experimental.** This targets Debian 13 amd64 on an Intel D2500HN with
-VGA, PCI `8086:0be1`, SGX545 1.0.13 (10131) and kernel
-`6.12.117+deb13-amd64`. The open microkernel and native Mesa desktop still
+VGA, PCI `8086:0be1` and SGX545 1.0.13 (10131). The reference kernel is
+`6.12.117+deb13-amd64`. Other kernel versions trigger a warning and the
+installer continues. The open microkernel and native Mesa desktop still
 need physical testing. The earlier firmware success was on Intel 1.7 services.
 Leave that initializer, its i386 libraries and GL4ES out of this boot.
 
@@ -26,7 +27,7 @@ another graphics driver is bound. It never unbinds a live display, changes
 GRUB or sets up automatic login. Save your work, keep SSH available and
 avoid suspend. A hang may require a power cycle.
 
-1. In GRUB, select `6.12.117+deb13-amd64`, press **e**, remove `nomodeset`
+1. In GRUB, select your Debian amd64 kernel, press **e**, remove `nomodeset`
    if present and append the following to the `linux` line for this boot only.
 
    ```text
@@ -95,8 +96,11 @@ Use a trusted checkout, internet access, Python 3, Git and sudo. Keep the
 checkout and home paths free of spaces, colons and shell wildcards.
 The default build uses two jobs. Use `./sgx545 --jobs 1` for limited RAM.
 The local modules are unsigned. Stop if your boot policy requires signatures.
-The exact kernel image must already be bootable. If the matching headers
-have rotated off your mirror, use the matching Debian archive package.
+The installer uses the running kernel's build tree at
+`/lib/modules/$(uname -r)/build` and requests `linux-headers-$(uname -r)`
+from APT if the headers are missing. Both modules must match the running
+kernel. Missing prerequisites or incompatible kernel APIs can still prevent
+a build or load.
 
 APT installs missing dependencies persistently with removals disabled.
 The installer uses sudo for packages, the verified module load and, if

@@ -10,12 +10,16 @@ import shutil
 import subprocess
 import tempfile
 
+from sgx545_desktop_load import warn_kernel
 from sgx545_open_firmware import SOURCE_COMMIT
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "https://github.com/The1TrueJoe/powervr_sgx.git"
-KERNEL = "6.12.117+deb13-amd64"
 PATCHES = ROOT / "experimental/sgx545/open/patches"
+
+
+def kernel_build_dir():
+    return Path("/lib/modules") / os.uname().release / "build"
 
 
 def prepare(source, out, run, offline=False):
@@ -57,8 +61,10 @@ def prepare(source, out, run, offline=False):
 
 
 def build(source, kdir, out, jobs, offline=False):
-    if (kdir / "include/config/kernel.release").read_text().strip() != KERNEL:
-        raise ValueError(f"Expected Debian headers {KERNEL}")
+    release = (kdir / "include/config/kernel.release").read_text().strip()
+    if not release or any(c.isspace() for c in release):
+        raise ValueError(f"Invalid kernel release in {kdir}")
+    warn_kernel(release)
     config = (kdir / ".config").read_text().splitlines()
     for feature in ("X86_64", "AUXILIARY_BUS", "DRM", "DRM_SCHED", "DRM_GPUVM",
                     "DRM_EXEC", "DRM_GEM_SHMEM_HELPER"):
@@ -67,7 +73,7 @@ def build(source, kdir, out, jobs, offline=False):
     if jobs <= 0 or out.is_relative_to(source) or source.is_relative_to(out):
         raise ValueError("Use separate output/source directories and a positive job count")
     out.mkdir(mode=0o700, parents=True)
-    result = {"status": "failed", "kernel": KERNEL, "profile": 10131, "core_rev": "0001000d",
+    result = {"status": "failed", "kernel": release, "profile": 10131, "core_rev": "0001000d",
               "source": UPSTREAM, "commit": SOURCE_COMMIT, "hardware_executed": False, "modules": {}}
     try:
         with (out / "build.log").open("w") as log:
@@ -85,7 +91,7 @@ def build(source, kdir, out, jobs, offline=False):
                 run(["make", "-C", kdir, "M=" + str(out / folder), *flags, "-j", str(jobs), "modules"])
                 module = out / folder / (name + ".ko")
                 data = module.read_bytes()
-                if (b"vermagic=" + KERNEL.encode() + b" " not in data or marker not in data
+                if (b"vermagic=" + release.encode() + b" " not in data or marker not in data
                         or data[18:20] != b"\x3e\x00"):
                     raise ValueError(f"Unexpected architecture, kernel or interface in {module.name}")
                 result["modules"][name] = hashlib.sha256(data).hexdigest()
@@ -97,7 +103,7 @@ def build(source, kdir, out, jobs, offline=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path.home() / ".cache/gma3600/powervr_sgx")
-    parser.add_argument("--kdir", type=Path, default=Path("/lib/modules") / KERNEL / "build")
+    parser.add_argument("--kdir", type=Path, default=kernel_build_dir())
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     args = parser.parse_args()

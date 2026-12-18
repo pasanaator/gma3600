@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-KERNEL = "6.12.117+deb13-amd64"
+REFERENCE_KERNEL = "6.12.117+deb13-amd64"
 FW = Path("powervr_sgx/sgx545_ukernel.bin")
 FW_HASH = "7d3204ac0d1dc05d915129509ee6480569b9ae685cc8c2c3105990e50a22b59d"
 PCI = Path("bus/pci/devices/0000:00:02.0")
@@ -22,9 +22,16 @@ def read(path):
     return path.read_text().strip()
 
 
+def warn_kernel(release):
+    if release != REFERENCE_KERNEL:
+        print(f"Warning: kernel {release} differs from the reference {REFERENCE_KERNEL}. "
+              "Continuing with unverified kernel compatibility.", file=sys.stderr)
+
+
 def preflight(root, release, machine):
-    if (release, machine) != (KERNEL, "x86_64"):
-        raise ValueError(f"Boot the Debian amd64 {KERNEL} kernel")
+    if machine != "x86_64":
+        raise ValueError("Boot a Debian amd64 kernel")
+    warn_kernel(release)
     pci = root / PCI
     if (read(pci / "vendor"), read(pci / "device")) != ("0x8086", "0x0be1"):
         raise ValueError("Expected GMA3600 at PCI 00:02.0")
@@ -35,12 +42,13 @@ def preflight(root, release, machine):
         raise ValueError("A custom firmware path is already active. Left it unchanged")
 
 
-def stage_files(build, target):
+def stage_files(build, target, release):
     # Hash the same bytes that will be loaded. The local kernel builds must
     # come from the user's trusted checkout. The report alone is not a signature.
     report = json.loads((build / "build-report.json").read_text())
-    if (report["status"], report["kernel"], report["profile"], report["core_rev"]) != (
-            "passed", KERNEL, 10131, "0001000d"):
+    if report["kernel"] != release:
+        raise ValueError(f"Modules built for {report['kernel']}. Rebuild for kernel {release}")
+    if (report["status"], report["profile"], report["core_rev"]) != ("passed", 10131, "0001000d"):
         raise ValueError("Wrong or incomplete module build")
     for folder, name in (("host", "gma3600"), ("render", "powervr_sgx")):
         data = (build / folder / (name + ".ko")).read_bytes()
@@ -93,9 +101,10 @@ def main():
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     root = Path("/sys")
     try:
-        preflight(root, os.uname().release, os.uname().machine)
+        kernel = os.uname()
+        preflight(root, kernel.release, kernel.machine)
         with tempfile.TemporaryDirectory(dir="/run", prefix="sgx545-") as tmp:
-            stage_files(Path(sys.argv[1]), Path(tmp))
+            stage_files(Path(sys.argv[1]), Path(tmp), kernel.release)
             node = load(root, Path(tmp), lambda args: subprocess.run(args, check=True))
         print("Open SGX545 render node:", "/dev/dri/" + node)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
