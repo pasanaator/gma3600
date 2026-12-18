@@ -1,10 +1,21 @@
 # Intel GMA 3600 (Cedar Trail) Modern Linux DRM/KMS Driver
 
-**Next D2500HN hardware test** — [Xfce, full glxinfo and Minecraft on SGX545](docs/SGX545-DESKTOP.md).
-This one-boot candidate pairs the GMA3600 display driver with open SGX545
-firmware and native Mesa on Debian 13 amd64, Linux 6.12.117, profile 10131.
-The build and host tests passed. Accelerated rendering on the board is
-unverified. The earlier Intel hybrid boot used different firmware.
+**[One-command D2500HN desktop test](docs/SGX545-DESKTOP.md)**
+
+From the [one-boot text console](docs/SGX545-DESKTOP.md#boot-the-test-console),
+run this in your existing checkout as your normal user.
+
+```sh
+git pull --ff-only origin main && ./sgx545
+```
+
+Open Minecraft Java Edition 1.7.10 in the resulting Xfce desktop. The
+test automatically shows `glxinfo -B`, saves full GLX output, checks GLES2
+pixels and monitors the game's completed GPU jobs until logout.
+
+This experimental build uses open SGX545 firmware and native Mesa on Debian 13
+amd64, Linux 6.12.117, profile 10131. The earlier successful Intel hybrid
+firmware boot used different firmware. Rendering on the board is unverified.
 
 ## Intel hybrid and display history
 

@@ -84,6 +84,12 @@ def identity(process):
     return fields[19]
 
 
+class GameCountError(ValueError):
+    def __init__(self, count):
+        self.count = count
+        super().__init__(f"Found {count} LWJGL JVMs. Specify the game's Java PID after verify")
+
+
 def find_game(proc=Path("/proc")):
     """Identify a single native LWJGL 2 JVM without reading arguments or environment."""
     games = []
@@ -103,7 +109,7 @@ def find_game(proc=Path("/proc")):
         except (OSError, ValueError):
             continue
     if len(games) != 1:
-        raise ValueError(f"Found {len(games)} LWJGL JVMs. Specify the game's Java PID after verify")
+        raise GameCountError(len(games))
     return games[0]
 
 

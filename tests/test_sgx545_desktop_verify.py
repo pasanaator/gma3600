@@ -5,11 +5,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import sgx545_autotest as auto
 import sgx545_desktop_verify as desktop
 
 GLX = """name of display: :0
@@ -126,6 +128,35 @@ class DesktopTests(unittest.TestCase):
         self.assertNotIn("pid", data)
         with self.assertRaises(FileExistsError):
             desktop.verify(self.root, 123, out, 10, proc=self.proc)
+
+    def test_auto_archive_survives_game_exit(self):
+        results = self.root / "results"
+        results.mkdir()
+        maps = self.process / "maps"
+        maps.write_text(self.mapping + "1-2 r-xp 0 00:01 123 /example/liblwjgl64.so\n")
+        (self.process / "cmdline").write_text("private")
+        intervals = []
+
+        def wait(seconds):
+            intervals.append(seconds)
+            if len(intervals) == 1:
+                for name in ("42", "43"):
+                    (self.fd / name).write_text(fdinfo(ns=350, jobs=7))
+            elif len(intervals) == 2:
+                (self.process / "exe").unlink()
+            return len(intervals) == 3
+
+        with patch("time.monotonic", side_effect=[10, 20]):
+            auto.watch(self.gallium, desktop.validate_glx(GLX), results, wait, self.proc)
+        self.assertEqual(intervals, [10, 10, 2])
+        with tarfile.open(self.root / "sgx545-results.tar.gz") as archive:
+            self.assertEqual(set(archive.getnames()), {"report.json", "status.txt"})
+            self.assertIn(b"Game no longer detected", archive.extractfile("status.txt").read())
+            sample = json.load(archive.extractfile("report.json"))
+            self.assertEqual(sample["completed_renders"], 4)
+            self.assertEqual(sample["seconds"], 10)
+            self.assertTrue(sample["verified_3d_activity"])
+            self.assertFalse(sample["visible_minecraft_confirmed"])
 
     def test_native_gles_each_draw_requires_a_completion(self):
         # Exercise the actual blocking pipe protocol with a stand-in child.

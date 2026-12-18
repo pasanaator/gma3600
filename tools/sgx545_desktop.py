@@ -93,7 +93,18 @@ def display_card(render):
     return Path("/dev/dri") / cards[0]
 
 
-def start(root):
+def render_node():
+    devices = list(Path("/sys/bus/auxiliary/devices").glob("gma3600.sgx_open.*/drm/renderD*"))
+    if len(devices) != 1 or not re.fullmatch("renderD[0-9]+", devices[0].name):
+        raise ValueError("Expected one SGX render node")
+    check_xorg(card=display_card(devices[0]))
+    node = Path("/dev/dri") / devices[0].name
+    if not node.is_char_device() or node.is_symlink():
+        raise ValueError("Missing DRM render device")
+    return node
+
+
+def start(root, automatic=False):
     if os.geteuid() == 0 or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
         raise ValueError("Start as your normal user from a local text console")
     if not os.isatty(0) or not (vt := re.fullmatch(r"/dev/tty([1-9][0-9]*)", os.ttyname(0))):
@@ -103,20 +114,19 @@ def start(root):
     for name in ("startx", "dbus-run-session", "glxinfo", "xfce4-session", "xauth"):
         if not shutil.which(name):
             raise ValueError("Missing " + name)
-    devices = list(Path("/sys/bus/auxiliary/devices").glob("gma3600.sgx_open.*/drm/renderD*"))
-    if len(devices) != 1 or not os.access(Path("/dev/dri") / devices[0].name, os.R_OK | os.W_OK):
+    if not os.access(render_node(), os.R_OK | os.W_OK):
         raise ValueError("No accessible SGX render node. Check the module log and render group")
-    check_xorg(card=display_card(devices[0]))
     env = session_environment(root)
     server = "/usr/lib/xorg/Xorg"
     if not os.access(server, os.X_OK) or os.stat(server).st_mode & 0o6000:
         raise ValueError("Expected Debian's unprivileged Xorg executable")
+    options = ["--automatic"] if automatic else []
     os.execvpe("startx", ["startx", "/usr/bin/python3", "-B", str(TOOLS / "sgx545_desktop.py"),
-                          "session", str(root), "--", server, ":0", "vt" + vt[1],
+                          "session", str(root), *options, "--", server, ":0", "vt" + vt[1],
                           "-keeptty", "-nolisten", "tcp"], env)
 
 
-def session(root):
+def session(root, automatic=False):
     if os.geteuid() == 0 or not os.environ.get("DISPLAY"):
         raise ValueError("The X11 session must run as your desktop user")
     env = session_environment(root)
@@ -124,7 +134,8 @@ def session(root):
     (root / "glxinfo.txt").write_text(info)
     gl = validate_glx(info)
     print("Direct GLX:", gl["renderer"], gl["version"], flush=True)
-    os.execvpe("dbus-run-session", ["dbus-run-session", "--", "xfce4-session"], env)
+    client = ["/usr/bin/python3", "-B", str(TOOLS / "sgx545_autotest.py"), str(root)] if automatic else ["xfce4-session"]
+    os.execvpe("dbus-run-session", ["dbus-run-session", "--", *client], env)
 
 
 def main():
@@ -139,7 +150,9 @@ def main():
     b.add_argument("--offline", action="store_true")
     b.add_argument("--jobs", type=int, default=2)
     sub.add_parser("start").add_argument("output", type=Path)
-    sub.add_parser("session", help="internal startx client").add_argument("output", type=Path)
+    client = sub.add_parser("session", help="internal startx client")
+    client.add_argument("output", type=Path)
+    client.add_argument("--automatic", action="store_true")
     v = sub.add_parser("verify")
     v.add_argument("pid", nargs="?", type=int, help="optional Minecraft Java PID")
     v.add_argument("--output", type=Path, default=os.environ.get("SGX545_BUILD"))
@@ -153,7 +166,7 @@ def main():
         elif args.action == "start":
             start(root)
         elif args.action == "session":
-            session(root)
+            session(root, args.automatic)
         else:
             report = root / ("game-" + str(time.time_ns()))
             pid = find_game() if args.pid is None else args.pid
